@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="author" content="Evidence K. Mtasa">
 <meta name="theme-color" content="#14201a">
 <title>Survey Point Logger</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -68,6 +69,7 @@ td.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
 td button{padding:4px 8px;min-height:32px;font-size:.78rem}
 .empty{color:var(--muted);font-size:.9rem;margin:0}
 .toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:.85rem}
+.credit{text-align:center;color:var(--muted);font-size:.8rem;margin:8px 0 0}
 </style>
 </head>
 <body>
@@ -135,6 +137,7 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
       </table>
     </div>
   </section>
+  <p class="credit">Made by Evidence K. Mtasa</p>
 </main>
 <div id="toast" class="toast" hidden></div>
 
@@ -304,8 +307,18 @@ $("saveForm").addEventListener("submit",e=>{
   persist(points); renderTable(); $("pName").value=""; $("pNotes").value=""; toast("Point saved");
 });
 
-function download(name, text, type){
+async function download(name, text, type){
   if(!points.length){ toast("No saved points to export."); return; }
+  const cap=window.Capacitor;
+  if(cap?.isNativePlatform?.()){
+    // Android app: WebView can't download blobs, so save to cache and open the share sheet.
+    try{
+      const {Filesystem,Share}=cap.Plugins;
+      const r=await Filesystem.writeFile({path:name,data:text,directory:"CACHE",encoding:"utf8"});
+      await Share.share({title:name,files:[r.uri],dialogTitle:"Save or send "+name});
+    }catch(e){ if(!/cancel/i.test(e?.message||"")) toast("Export failed: "+(e?.message||e)); }
+    return;
+  }
   const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
@@ -339,9 +352,10 @@ document.addEventListener("visibilitychange",async()=>{ if(watchId!=null && docu
 renderTable(); render();
 
 /* ---------- installable app ---------- */
-if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(()=>{});
+const isApp=!!window.Capacitor?.isNativePlatform?.();
+if(!isApp && "serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(()=>{});
 let installEvt=null;
-addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); installEvt=e; $("btnInstall").hidden=false; });
+addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); if(isApp) return; installEvt=e; $("btnInstall").hidden=false; });
 $("btnInstall").onclick=async()=>{ if(!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt=null; $("btnInstall").hidden=true; };
 addEventListener("appinstalled",()=>{ $("btnInstall").hidden=true; toast("Installed. Open it from your home screen."); });
 </script>
