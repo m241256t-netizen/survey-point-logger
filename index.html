@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#14201a">
 <title>Survey Point Logger</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Survey Points">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=IBM+Plex+Mono:wght@400;600&display=swap">
 <style>
@@ -68,7 +74,10 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
 <main>
   <header>
     <h1>Survey Point Logger</h1>
-    <span id="status" class="pill idle">Idle</span>
+    <span style="display:flex;gap:8px;align-items:center">
+      <button id="btnInstall" type="button" hidden>Install app</button>
+      <span id="status" class="pill idle">Idle</span>
+    </span>
   </header>
 
   <section id="secureBanner" class="banner" hidden>
@@ -328,6 +337,13 @@ if(!window.isSecureContext || !("geolocation" in navigator)) $("secureBanner").h
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change",draw);
 document.addEventListener("visibilitychange",async()=>{ if(watchId!=null && document.visibilityState==="visible" && !wakeLock){ try{ wakeLock=await navigator.wakeLock?.request("screen"); }catch(_){} } });
 renderTable(); render();
+
+/* ---------- installable app ---------- */
+if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(()=>{});
+let installEvt=null;
+addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); installEvt=e; $("btnInstall").hidden=false; });
+$("btnInstall").onclick=async()=>{ if(!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt=null; $("btnInstall").hidden=true; };
+addEventListener("appinstalled",()=>{ $("btnInstall").hidden=true; toast("Installed. Open it from your home screen."); });
 </script>
 </body>
 </html>
