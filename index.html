@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14201a">
+<title>Survey Point Logger</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one narrow column, live readout first, then result, then saved points. */
+:root{
+  --bg:#f3f5f1; --surface:#ffffff; --fg:#14201a; --muted:#5a6a60; --line:#d5ddd6;
+  --accent:#c2410c; --accent-fg:#ffffff;
+  --ok:#15803d; --warn:#b45309; --bad:#b91c1c;
+  --ui:"Archivo",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f1512; --surface:#18211c; --fg:#e7eee9; --muted:#9aaba0; --line:#2b3a31;
+  --accent:#ff8a4c; --accent-fg:#1a0d05;
+  --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--ui);
+  padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+main{max-width:720px;margin:0 auto;display:grid;gap:16px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:1.35rem;font-weight:800;margin:0;letter-spacing:-.01em}
+h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px;font-weight:600}
+section{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.pill{font:600 .8rem var(--ui);padding:4px 10px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.idle{color:var(--muted)}.live{color:var(--accent)}.good{color:var(--ok)}.fair{color:var(--warn)}.poor{color:var(--bad)}
+.banner{border-color:var(--bad);color:var(--bad)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:520px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat b{display:block;font:600 1.5rem var(--mono);font-variant-numeric:tabular-nums;line-height:1.2}
+.stat span{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+button{font:600 .95rem var(--ui);border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg);padding:10px 16px;cursor:pointer;min-height:44px}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label{display:grid;gap:4px;font-size:.8rem;color:var(--muted)}
+input,textarea{font:15px var(--ui);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px;min-height:44px;width:100%}
+input[type=number]{width:7.5rem;font-family:var(--mono)}
+.grow{flex:1 1 180px}
+canvas{width:100%;max-width:100%;aspect-ratio:1/1;max-height:340px;display:block;margin:12px auto 0;border-radius:8px;background:var(--bg)}
+.coords{display:grid;gap:8px}
+.coord{display:grid;grid-template-columns:5.5rem minmax(0,1fr) auto;gap:10px;align-items:center;border-top:1px solid var(--line);padding-top:8px}
+.coord:first-child{border-top:0;padding-top:0}
+.coord span{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.coord code{font:600 1rem var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.coord button{padding:6px 10px;min-height:36px;font-size:.8rem}
+.note{font-size:.82rem;color:var(--muted);margin:10px 0 0}
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.85rem}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+td.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+td button{padding:4px 8px;min-height:32px;font-size:.78rem}
+.empty{color:var(--muted);font-size:.9rem;margin:0}
+.toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:.85rem}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Survey Point Logger</h1>
+    <span id="status" class="pill idle">Idle</span>
+  </header>
+
+  <section id="secureBanner" class="banner" hidden>
+    <p style="margin:0"><b>GPS is blocked on this page.</b> Browsers only allow location on <code>https://</code> pages or <code>http://localhost</code>. Open the app from a secure address, then try again.</p>
+  </section>
+
+  <section>
+    <h2>Live capture</h2>
+    <div class="stats">
+      <div class="stat"><b id="sAcc">–</b><span>Last fix ± m</span></div>
+      <div class="stat"><b id="sN">0</b><span>Fixes used</span></div>
+      <div class="stat"><b id="sTime">0:00</b><span>Elapsed</span></div>
+      <div class="stat"><b id="sEst">–</b><span>Average ± m</span></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="btnStart" class="primary">Start capture</button>
+      <button id="btnStop" disabled>Stop</button>
+      <button id="btnReset">Reset</button>
+      <label>Reject fixes worse than (m)<input id="cutoff" type="number" min="1" max="500" step="1" value="15"></label>
+      <label>Auto-stop after (s, 0 = off)<input id="target" type="number" min="0" max="3600" step="10" value="120"></label>
+    </div>
+    <canvas id="plot" width="680" height="680" aria-label="Scatter of GPS fixes around the averaged point"></canvas>
+    <p class="note">Hold the phone still over the point with a clear view of the sky. Each dot is one GPS fix; the cross is the weighted average. Longer captures (2–5 min) give a steadier average. Phone GPS is usually good to 2–5 m; sub-metre work needs RTK or a differential GNSS receiver.</p>
+  </section>
+
+  <section>
+    <h2>Averaged position (WGS84)</h2>
+    <div class="coords">
+      <div class="coord"><span>Decimal</span><code id="cDD">–</code><button data-copy="cDD">Copy</button></div>
+      <div class="coord"><span>DMS</span><code id="cDMS">–</code><button data-copy="cDMS">Copy</button></div>
+      <div class="coord"><span>UTM</span><code id="cUTM">–</code><button data-copy="cUTM">Copy</button></div>
+      <div class="coord"><span>Altitude</span><code id="cAlt">–</code><button data-copy="cAlt">Copy</button></div>
+    </div>
+    <form id="saveForm" class="row" style="margin-top:14px">
+      <label class="grow">Point name<input id="pName" required placeholder="e.g. BH-01 proposed borehole"></label>
+      <label class="grow">Notes<input id="pNotes" placeholder="optional"></label>
+      <button id="btnSave" class="primary" type="submit" disabled>Save point</button>
+    </form>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h2 style="margin:0">Saved points</h2>
+      <div class="row">
+        <button id="expKML">Export KML</button>
+        <button id="expCSV">Export CSV</button>
+        <button id="expGeo">Export GeoJSON</button>
+      </div>
+    </div>
+    <p id="emptyMsg" class="empty">No points yet. Capture a position, name it and press Save point. Points stay on this device until you clear them.</p>
+    <div class="table-wrap" id="tableWrap" hidden>
+      <table>
+        <thead><tr><th>Name</th><th>Lat</th><th>Lon</th><th>± m</th><th>UTM</th><th>Fixes</th><th>Time</th><th></th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast" hidden></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const STORE = "spl.points.v1";
+
+/* ---------- geodesy ---------- */
+function toUTM(lat, lon){
+  const a=6378137, f=1/298.257223563, k0=0.9996, e2=f*(2-f), ep2=e2/(1-e2);
+  let zone=Math.floor((lon+180)/6)+1;
+  if(lat>=56&&lat<64&&lon>=3&&lon<12) zone=32;
+  if(lat>=72&&lat<84){ if(lon>=0&&lon<9)zone=31; else if(lon<21)zone=33; else if(lon<33)zone=35; else if(lon<42)zone=37; }
+  const φ=lat*Math.PI/180, λ=lon*Math.PI/180, λ0=((zone-1)*6-180+3)*Math.PI/180;
+  const s=Math.sin(φ), c=Math.cos(φ), t=Math.tan(φ);
+  const N=a/Math.sqrt(1-e2*s*s), T=t*t, C=ep2*c*c, A=c*(λ-λ0);
+  const e4=e2*e2, e6=e4*e2;
+  const M=a*((1-e2/4-3*e4/64-5*e6/256)*φ-(3*e2/8+3*e4/32+45*e6/1024)*Math.sin(2*φ)
+    +(15*e4/256+45*e6/1024)*Math.sin(4*φ)-(35*e6/3072)*Math.sin(6*φ));
+  const E=k0*N*(A+(1-T+C)*A**3/6+(5-18*T+T*T+72*C-58*ep2)*A**5/120)+500000;
+  let Nn=k0*(M+N*t*(A*A/2+(5-T+9*C+4*C*C)*A**4/24+(61-58*T+T*T+600*C-330*ep2)*A**6/720));
+  if(lat<0) Nn+=10000000;
+  const band="CDEFGHJKLMNPQRSTUVWXX"[Math.max(0,Math.min(20,Math.floor((lat+80)/8)))];
+  return {zone, band, E, N:Nn, hemi: lat<0?"S":"N"};
+}
+function fmtDMS(v, pos, neg){
+  const h=v<0?neg:pos; v=Math.abs(v);
+  let d=Math.floor(v), m=Math.floor((v-d)*60), s=((v-d)*60-m)*60;
+  if(s>=59.9995){s=0;m++;} if(m>=60){m=0;d++;}
+  return `${d}°${String(m).padStart(2,"0")}′${s.toFixed(3).padStart(6,"0")}″${h}`;
+}
+function mPerDeg(lat){
+  const φ=lat*Math.PI/180;
+  return {lat:111132.92-559.82*Math.cos(2*φ)+1.175*Math.cos(4*φ), lon:111412.84*Math.cos(φ)-93.5*Math.cos(3*φ)};
+}
+
+/* ---------- capture state ---------- */
+let samples=[], watchId=null, startTime=0, tick=null, wakeLock=null, lastAcc=null, result=null;
+
+function compute(){
+  if(!samples.length) return null;
+  let sw=0, la=0, lo=0;
+  for(const p of samples){const w=1/(p.acc*p.acc); sw+=w; la+=w*p.lat; lo+=w*p.lon;}
+  const lat=la/sw, lon=lo/sw, k=mPerDeg(lat);
+  let ss=0; for(const p of samples){const dx=(p.lon-lon)*k.lon, dy=(p.lat-lat)*k.lat; ss+=dx*dx+dy*dy;}
+  const rms=Math.sqrt(ss/samples.length);
+  const alts=samples.filter(p=>p.alt!=null);
+  let alt=null, altAcc=null;
+  if(alts.length){let aw=0,av=0; for(const p of alts){const w=1/Math.max(1,(p.altAcc||10))**2; aw+=w; av+=w*p.alt;} alt=av/aw; altAcc=Math.sqrt(alts.length/aw);}
+  const elapsed=(samples[samples.length-1].t-samples[0].t)/1000;
+  // GPS fixes are strongly correlated second to second; count roughly one independent fix per 5 s.
+  const nEff=Math.max(1, Math.min(samples.length, elapsed/5));
+  const meanAcc=Math.sqrt(samples.length/sw);
+  const est=Math.max(meanAcc/Math.sqrt(nEff), rms/Math.sqrt(nEff));
+  return {lat, lon, alt, altAcc, rms, est, n:samples.length, elapsed};
+}
+
+function quality(est){ return est<=2?"good":est<=5?"fair":"poor"; }
+
+function render(){
+  result=compute();
+  $("sAcc").textContent = lastAcc==null?"–":lastAcc.toFixed(1);
+  $("sN").textContent = samples.length;
+  const el = watchId!=null ? (Date.now()-startTime)/1000 : (result?result.elapsed:0);
+  $("sTime").textContent = `${Math.floor(el/60)}:${String(Math.floor(el%60)).padStart(2,"0")}`;
+  $("sEst").textContent = result?result.est.toFixed(1):"–";
+  const st=$("status");
+  if(watchId!=null){ st.className="pill live"; st.textContent = samples.length?`Capturing · ±${result.est.toFixed(1)} m`:"Waiting for GPS…"; }
+  else if(result){ const q=quality(result.est); st.className="pill "+q; st.textContent=`${q[0].toUpperCase()+q.slice(1)} · ±${result.est.toFixed(1)} m`; }
+  else { st.className="pill idle"; st.textContent="Idle"; }
+  if(result){
+    const u=toUTM(result.lat,result.lon);
+    $("cDD").textContent=`${result.lat.toFixed(7)}, ${result.lon.toFixed(7)}`;
+    $("cDMS").textContent=`${fmtDMS(result.lat,"N","S")} ${fmtDMS(result.lon,"E","W")}`;
+    $("cUTM").textContent=`${u.zone}${u.band} ${u.E.toFixed(2)} E ${u.N.toFixed(2)} N`;
+    $("cAlt").textContent=result.alt==null?"not reported":`${result.alt.toFixed(1)} m ±${result.altAcc.toFixed(1)} (ellipsoidal)`;
+  } else ["cDD","cDMS","cUTM","cAlt"].forEach(id=>$(id).textContent="–");
+  $("btnSave").disabled = !result;
+  draw();
+}
+
+function cssVar(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim();}
+function draw(){
+  const cv=$("plot"), ctx=cv.getContext("2d"), W=cv.width, H=cv.height, cx=W/2, cy=H/2;
+  ctx.clearRect(0,0,W,H);
+  const fg=cssVar("--fg"), muted=cssVar("--muted"), line=cssVar("--line"), acc=cssVar("--accent");
+  const r=result; let maxD=5;
+  const pts = r ? samples.map(p=>{const k=mPerDeg(r.lat); return {x:(p.lon-r.lon)*k.lon, y:(p.lat-r.lat)*k.lat};}) : [];
+  for(const p of pts) maxD=Math.max(maxD, Math.hypot(p.x,p.y)*1.15);
+  const steps=[1,2,5,10,20,50,100,200,500]; const ring=steps.find(s=>maxD/s<=4)||1000;
+  const R=Math.ceil(maxD/ring)*ring, sc=(W/2-28)/R;
+  ctx.lineWidth=1.5; ctx.font="22px "+cssVar("--mono"); ctx.textAlign="left";
+  for(let d=ring; d<=R; d+=ring){
+    ctx.strokeStyle=line; ctx.beginPath(); ctx.arc(cx,cy,d*sc,0,Math.PI*2); ctx.stroke();
+    ctx.fillStyle=muted; ctx.fillText(`${d} m`, cx+d*sc*0.707+4, cy-d*sc*0.707-4);
+  }
+  ctx.strokeStyle=line; ctx.beginPath(); ctx.moveTo(cx,14); ctx.lineTo(cx,H-14); ctx.moveTo(14,cy); ctx.lineTo(W-14,cy); ctx.stroke();
+  ctx.fillStyle=muted; ctx.textAlign="center"; ctx.fillText("N",cx,30);
+  if(!r){ ctx.fillStyle=muted; ctx.font="26px "+cssVar("--ui"); ctx.fillText("Fixes will appear here",cx,cy+50); return; }
+  ctx.fillStyle=fg; ctx.globalAlpha=.55;
+  for(const p of pts){ctx.beginPath(); ctx.arc(cx+p.x*sc, cy-p.y*sc, 5, 0, Math.PI*2); ctx.fill();}
+  ctx.globalAlpha=1;
+  ctx.strokeStyle=acc; ctx.lineWidth=3; ctx.setLineDash([8,6]);
+  ctx.beginPath(); ctx.arc(cx,cy,Math.max(4,r.est*sc),0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]);
+  ctx.lineWidth=4; ctx.beginPath(); ctx.moveTo(cx-14,cy); ctx.lineTo(cx+14,cy); ctx.moveTo(cx,cy-14); ctx.lineTo(cx,cy+14); ctx.stroke();
+}
+
+/* ---------- controls ---------- */
+function onPos(p){
+  const c=p.coords; lastAcc=c.accuracy;
+  if(c.accuracy <= Number($("cutoff").value||15)){
+    samples.push({lat:c.latitude, lon:c.longitude, acc:Math.max(c.accuracy,0.5), alt:c.altitude, altAcc:c.altitudeAccuracy, t:p.timestamp||Date.now()});
+  }
+  render();
+}
+function onErr(e){
+  const msg = e.code===1 ? "Location permission was refused. Allow location for this page in the browser settings."
+    : e.code===2 ? "No GPS signal. Move to open sky and try again." : "GPS timed out. Still trying…";
+  toast(msg);
+  if(e.code===1) stop();
+}
+async function start(){
+  if(!("geolocation" in navigator)){ toast("This browser has no GPS access."); return; }
+  samples=[]; lastAcc=null; startTime=Date.now();
+  watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:0,timeout:30000});
+  $("btnStart").disabled=true; $("btnStop").disabled=false;
+  try{ wakeLock = await navigator.wakeLock?.request("screen"); }catch(_){}
+  tick=setInterval(()=>{ render(); const tgt=Number($("target").value||0); if(tgt>0 && (Date.now()-startTime)/1000>=tgt) stop(); },1000);
+  render();
+}
+function stop(){
+  if(watchId!=null) navigator.geolocation.clearWatch(watchId);
+  watchId=null; clearInterval(tick);
+  try{ wakeLock?.release(); }catch(_){} wakeLock=null;
+  $("btnStart").disabled=false; $("btnStop").disabled=true;
+  $("btnStart").textContent = samples.length ? "Capture again" : "Start capture";
+  render();
+}
+function reset(){ stop(); samples=[]; lastAcc=null; $("btnStart").textContent="Start capture"; render(); }
+
+/* ---------- saved points ---------- */
+function load(){ try{ return JSON.parse(localStorage.getItem(STORE)||"[]"); }catch(_){ return []; } }
+function persist(list){ try{ localStorage.setItem(STORE, JSON.stringify(list)); }catch(_){ toast("Could not save on this device."); } }
+let points=load();
+
+function renderTable(){
+  const tb=$("tbody"); tb.textContent="";
+  $("emptyMsg").hidden = points.length>0; $("tableWrap").hidden = points.length===0;
+  points.forEach((p,i)=>{
+    const tr=document.createElement("tr");
+    const u=toUTM(p.lat,p.lon);
+    const cells=[p.name, p.lat.toFixed(7), p.lon.toFixed(7), p.est.toFixed(1), `${u.zone}${u.band} ${u.E.toFixed(1)} ${u.N.toFixed(1)}`, p.n, new Date(p.time).toLocaleString()];
+    cells.forEach((v,j)=>{const td=document.createElement("td"); td.textContent=v; if(j>0&&j<6) td.className="num"; tr.appendChild(td);});
+    const td=document.createElement("td"); const b=document.createElement("button");
+    b.textContent = p._confirm ? "Confirm" : "Delete";
+    b.onclick=()=>{ if(p._confirm){ points.splice(i,1); persist(points); } else { points.forEach(q=>delete q._confirm); p._confirm=true; } renderTable(); };
+    td.appendChild(b); tr.appendChild(td); tb.appendChild(tr);
+  });
+}
+
+$("saveForm").addEventListener("submit",e=>{
+  e.preventDefault(); if(!result) return;
+  points.push({id:Date.now(), name:$("pName").value.trim()||`Point ${points.length+1}`, notes:$("pNotes").value.trim(),
+    lat:result.lat, lon:result.lon, alt:result.alt, est:result.est, rms:result.rms, n:result.n, duration:Math.round(result.elapsed), time:new Date().toISOString()});
+  points.forEach(q=>delete q._confirm);
+  persist(points); renderTable(); $("pName").value=""; $("pNotes").value=""; toast("Point saved");
+});
+
+function download(name, text, type){
+  if(!points.length){ toast("No saved points to export."); return; }
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+const xml=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
+const stamp=()=>new Date().toISOString().slice(0,10);
+$("expKML").onclick=()=>download(`survey-points-${stamp()}.kml`,
+`<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Survey points ${stamp()}</name>
+${points.map(p=>`<Placemark><name>${xml(p.name)}</name><description>${xml(`±${p.est.toFixed(1)} m, ${p.n} fixes over ${p.duration}s, ${p.time}${p.notes?"\n"+p.notes:""}`)}</description><Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},${p.alt==null?0:p.alt.toFixed(2)}</coordinates></Point></Placemark>`).join("\n")}
+</Document></kml>`, "application/vnd.google-earth.kml+xml");
+$("expCSV").onclick=()=>{
+  const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+  const rows=points.map(p=>{const u=toUTM(p.lat,p.lon); return [p.name,p.lat.toFixed(8),p.lon.toFixed(8),p.alt==null?"":p.alt.toFixed(2),p.est.toFixed(2),p.n,p.duration,`${u.zone}${u.band}`,u.E.toFixed(2),u.N.toFixed(2),p.time,p.notes].map(q).join(",");});
+  download(`survey-points-${stamp()}.csv`, "name,lat,lon,alt_m,precision_m,fixes,duration_s,utm_zone,easting,northing,time,notes\n"+rows.join("\n"), "text/csv");
+};
+$("expGeo").onclick=()=>download(`survey-points-${stamp()}.geojson`, JSON.stringify({type:"FeatureCollection",features:points.map(p=>({type:"Feature",
+  geometry:{type:"Point",coordinates:p.alt==null?[p.lon,p.lat]:[p.lon,p.lat,p.alt]},
+  properties:{name:p.name,notes:p.notes,precision_m:+p.est.toFixed(2),fixes:p.n,duration_s:p.duration,time:p.time}}))},null,2), "application/geo+json");
+
+/* ---------- misc ---------- */
+let toastT; function toast(m){ const t=$("toast"); t.textContent=m; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,2600); }
+document.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click",async()=>{
+  const el=$(b.dataset.copy), txt=el.textContent; if(txt==="–") return;
+  try{ await navigator.clipboard.writeText(txt); toast("Copied"); }
+  catch(_){ const r=document.createRange(); r.selectNodeContents(el); const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast("Selected. Press copy."); }
+}));
+$("btnStart").onclick=start; $("btnStop").onclick=stop; $("btnReset").onclick=reset;
+if(!window.isSecureContext || !("geolocation" in navigator)) $("secureBanner").hidden=false;
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change",draw);
+document.addEventListener("visibilitychange",async()=>{ if(watchId!=null && document.visibilityState==="visible" && !wakeLock){ try{ wakeLock=await navigator.wakeLock?.request("screen"); }catch(_){} } });
+renderTable(); render();
+</script>
+</body>
+</html>
