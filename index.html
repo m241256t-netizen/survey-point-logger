@@ -82,6 +82,10 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
     </span>
   </header>
 
+  <section id="oldBrowser" class="banner" hidden>
+    <strong>The app could not start in this browser.</strong>
+    Update Chrome or Samsung Internet from the Play Store / Galaxy Store, or open this link in Chrome.
+  </section>
   <section id="secureBanner" class="banner" hidden>
     <p style="margin:0"><b>GPS is blocked on this page.</b> Browsers only allow location on <code>https://</code> pages or <code>http://localhost</code>. Open the app from a secure address, then try again.</p>
   </section>
@@ -265,14 +269,14 @@ async function start(){
   samples=[]; lastAcc=null; startTime=Date.now();
   watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:0,timeout:30000});
   $("btnStart").disabled=true; $("btnStop").disabled=false;
-  try{ wakeLock = await navigator.wakeLock?.request("screen"); }catch(_){}
+  try{ if(navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen"); }catch(_){}
   tick=setInterval(()=>{ render(); const tgt=Number($("target").value||0); if(tgt>0 && (Date.now()-startTime)/1000>=tgt) stop(); },1000);
   render();
 }
 function stop(){
   if(watchId!=null) navigator.geolocation.clearWatch(watchId);
   watchId=null; clearInterval(tick);
-  try{ wakeLock?.release(); }catch(_){} wakeLock=null;
+  try{ if(wakeLock) wakeLock.release(); }catch(_){} wakeLock=null;
   $("btnStart").disabled=false; $("btnStop").disabled=true;
   $("btnStart").textContent = samples.length ? "Capture again" : "Start capture";
   render();
@@ -310,13 +314,13 @@ $("saveForm").addEventListener("submit",e=>{
 async function download(name, text, type){
   if(!points.length){ toast("No saved points to export."); return; }
   const cap=window.Capacitor;
-  if(cap?.isNativePlatform?.()){
+  if(cap && cap.isNativePlatform && cap.isNativePlatform()){
     // Android app: WebView can't download blobs, so save to cache and open the share sheet.
     try{
       const {Filesystem,Share}=cap.Plugins;
       const r=await Filesystem.writeFile({path:name,data:text,directory:"CACHE",encoding:"utf8"});
       await Share.share({title:name,files:[r.uri],dialogTitle:"Save or send "+name});
-    }catch(e){ if(!/cancel/i.test(e?.message||"")) toast("Export failed: "+(e?.message||e)); }
+    }catch(e){ const m=(e && e.message)||String(e); if(!/cancel/i.test(m)) toast("Export failed: "+m); }
     return;
   }
   const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name;
@@ -330,7 +334,7 @@ $("expKML").onclick=()=>download(`survey-points-${stamp()}.kml`,
 ${points.map(p=>`<Placemark><name>${xml(p.name)}</name><description>${xml(`±${p.est.toFixed(1)} m, ${p.n} fixes over ${p.duration}s, ${p.time}${p.notes?"\n"+p.notes:""}`)}</description><Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},${p.alt==null?0:p.alt.toFixed(2)}</coordinates></Point></Placemark>`).join("\n")}
 </Document></kml>`, "application/vnd.google-earth.kml+xml");
 $("expCSV").onclick=()=>{
-  const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+  const q=v=>`"${String(v==null?"":v).replace(/"/g,'""')}"`;
   const rows=points.map(p=>{const u=toUTM(p.lat,p.lon); return [p.name,p.lat.toFixed(8),p.lon.toFixed(8),p.alt==null?"":p.alt.toFixed(2),p.est.toFixed(2),p.n,p.duration,`${u.zone}${u.band}`,u.E.toFixed(2),u.N.toFixed(2),p.time,p.notes].map(q).join(",");});
   download(`survey-points-${stamp()}.csv`, "name,lat,lon,alt_m,precision_m,fixes,duration_s,utm_zone,easting,northing,time,notes\n"+rows.join("\n"), "text/csv");
 };
@@ -347,17 +351,22 @@ document.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click",a
 }));
 $("btnStart").onclick=start; $("btnStop").onclick=stop; $("btnReset").onclick=reset;
 if(!window.isSecureContext || !("geolocation" in navigator)) $("secureBanner").hidden=false;
-matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change",draw);
-document.addEventListener("visibilitychange",async()=>{ if(watchId!=null && document.visibilityState==="visible" && !wakeLock){ try{ wakeLock=await navigator.wakeLock?.request("screen"); }catch(_){} } });
+{ const mq=matchMedia("(prefers-color-scheme: dark)"); if(mq.addEventListener) mq.addEventListener("change",draw); else if(mq.addListener) mq.addListener(draw); }
+document.addEventListener("visibilitychange",async()=>{ if(watchId!=null && document.visibilityState==="visible" && !wakeLock){ try{ if(navigator.wakeLock) wakeLock=await navigator.wakeLock.request("screen"); }catch(_){} } });
 renderTable(); render();
 
 /* ---------- installable app ---------- */
-const isApp=!!window.Capacitor?.isNativePlatform?.();
+const isApp=!!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 if(!isApp && "serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(()=>{});
 let installEvt=null;
 addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); if(isApp) return; installEvt=e; $("btnInstall").hidden=false; });
 $("btnInstall").onclick=async()=>{ if(!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt=null; $("btnInstall").hidden=true; };
 addEventListener("appinstalled",()=>{ $("btnInstall").hidden=true; toast("Installed. Open it from your home screen."); });
+window.SPL_READY=true;
+</script>
+<script>
+/* Plain old JavaScript on purpose: still runs if the main script failed in an old browser. */
+setTimeout(function(){ if(!window.SPL_READY){ var b=document.getElementById("oldBrowser"); if(b){ b.hidden=false; b.style.display="block"; } } }, 1500);
 </script>
 </body>
 </html>
