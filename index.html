@@ -14,8 +14,9 @@
 <meta name="apple-mobile-web-app-title" content="Survey Points">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="lib/leaflet.css">
 <style>
-/* Layout: one narrow column, live readout first, then result, then saved points. */
+/* Layout: one narrow column. Live grid readout first, then averaged capture, navigation, saved points. */
 :root{
   --bg:#f3f5f1; --surface:#ffffff; --fg:#14201a; --muted:#5a6a60; --line:#d5ddd6;
   --accent:#c2410c; --accent-fg:#ffffff;
@@ -28,7 +29,12 @@
   --bg:#0f1512; --surface:#18211c; --fg:#e7eee9; --muted:#9aaba0; --line:#2b3a31;
   --accent:#ff8a4c; --accent-fg:#1a0d05;
   --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; color-scheme:dark}}
+/* Night mode: red on black keeps night vision and saves battery on OLED screens. */
+html[data-theme=night]{
+  --bg:#000; --surface:#0b0000; --fg:#ff4a3d; --muted:#b0322a; --line:#3d0c08;
+  --accent:#ff4a3d; --accent-fg:#000; --ok:#ff4a3d; --warn:#ff4a3d; --bad:#ff7a6e; color-scheme:dark}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0}
 body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--ui);
   padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
@@ -45,30 +51,58 @@ section{background:var(--surface);border:1px solid var(--line);border-radius:10p
 .stat b{display:block;font:600 1.5rem var(--mono);font-variant-numeric:tabular-nums;line-height:1.2}
 .stat span{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.head{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px}
+.head h2{margin:0}
 button{font:600 .95rem var(--ui);border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg);padding:10px 16px;cursor:pointer;min-height:44px}
 button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+button.small{padding:6px 10px;min-height:36px;font-size:.8rem}
 button:disabled{opacity:.45;cursor:not-allowed}
-button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 label{display:grid;gap:4px;font-size:.8rem;color:var(--muted)}
-input,textarea{font:15px var(--ui);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px;min-height:44px;width:100%}
+label.inline{display:flex;align-items:center;gap:8px}
+input,textarea,select{font:15px var(--ui);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px;min-height:44px;width:100%}
+select{width:auto}
 input[type=number]{width:7.5rem;font-family:var(--mono)}
+#tgtIn{font-family:var(--mono)}
 .grow{flex:1 1 180px}
 canvas{width:100%;max-width:100%;aspect-ratio:1/1;max-height:340px;display:block;margin:12px auto 0;border-radius:8px;background:var(--bg)}
+.grid-big{display:flex;align-items:center;gap:10px;justify-content:space-between;margin:4px 0 12px}
+.grid-big code{font:600 clamp(1.45rem,6.6vw,2.3rem)/1.15 var(--mono);font-variant-numeric:tabular-nums;letter-spacing:.01em;overflow-wrap:anywhere}
 .coords{display:grid;gap:8px}
 .coord{display:grid;grid-template-columns:5.5rem minmax(0,1fr) auto;gap:10px;align-items:center;border-top:1px solid var(--line);padding-top:8px}
 .coord:first-child{border-top:0;padding-top:0}
 .coord span{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
 .coord code{font:600 1rem var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .coord button{padding:6px 10px;min-height:36px;font-size:.8rem}
+.coords.nocopy .coord{grid-template-columns:6.5rem minmax(0,1fr)}
 .note{font-size:.82rem;color:var(--muted);margin:10px 0 0}
+.nav{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);gap:16px;align-items:center;margin-top:14px}
+@media (max-width:520px){.nav{grid-template-columns:1fr}.nav svg{max-width:240px;margin:0 auto}}
+.nav svg{width:100%;height:auto;display:block}
+.navname{font-weight:600;overflow-wrap:anywhere}
+.navdist{display:block;font:600 2.4rem/1.1 var(--mono);font-variant-numeric:tabular-nums;margin:2px 0 10px}
+.arrived{color:var(--ok)}
+.c-ring{fill:none;stroke:var(--line);stroke-width:3}
+.c-tick{stroke:var(--muted);stroke-width:2}
+.c-tick.major{stroke:var(--fg);stroke-width:3}
+.c-n{fill:var(--accent);font:700 20px var(--ui)}
+.c-lbl{fill:var(--muted);font:600 13px var(--ui)}
+.c-arrow{fill:var(--accent)}
+.c-hub{fill:var(--fg)}
 .table-wrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:.85rem}
 th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
 th{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
 td.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
-td button{padding:4px 8px;min-height:32px;font-size:.78rem}
+td button{padding:4px 8px;min-height:32px;font-size:.78rem;margin-right:4px}
 .empty{color:var(--muted);font-size:.9rem;margin:0}
-.toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:.85rem}
+.toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:.85rem;max-width:90vw;z-index:10}
+#map{height:min(62vh,520px);min-height:300px;border-radius:8px;border:1px solid var(--line);background:var(--bg);z-index:0}
+html[data-theme=night] .leaflet-tile-pane{filter:brightness(.55) sepia(1) hue-rotate(-50deg) saturate(4)}
+.leaflet-popup-content{font:14px/1.45 var(--ui);margin:10px 12px}
+.leaflet-popup-content code{font:600 .95rem var(--mono)}
+.pop-btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.pop-btns button{padding:4px 10px;min-height:34px;font-size:.8rem}
 .credit{text-align:center;color:var(--muted);font-size:.8rem;margin:8px 0 0}
 </style>
 </head>
@@ -76,8 +110,9 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
 <main>
   <header>
     <h1>Survey Point Logger</h1>
-    <span style="display:flex;gap:8px;align-items:center">
+    <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <button id="btnInstall" type="button" hidden>Install app</button>
+      <button id="btnNight" type="button" class="small" aria-pressed="false">Night mode</button>
       <span id="status" class="pill idle">Idle</span>
     </span>
   </header>
@@ -91,7 +126,69 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
   </section>
 
   <section>
-    <h2>Live capture</h2>
+    <div class="head">
+      <h2>Live position</h2>
+      <label class="inline">MGRS
+        <select id="mgrsDigits" aria-label="MGRS precision">
+          <option value="5">10-digit · 1 m</option>
+          <option value="4">8-digit · 10 m</option>
+          <option value="3">6-digit · 100 m</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid-big"><code id="lMGRS">–</code><button class="small" data-copy="lMGRS">Copy</button></div>
+    <div class="coords">
+      <div class="coord"><span>UTM</span><code id="lUTM">–</code><button data-copy="lUTM">Copy</button></div>
+      <div class="coord"><span>Lat, lon</span><code id="lDD">–</code><button data-copy="lDD">Copy</button></div>
+    </div>
+    <div class="stats" style="margin-top:14px">
+      <div class="stat"><b id="lAcc">–</b><span>Accuracy ± m</span></div>
+      <div class="stat"><b id="lAlt">–</b><span>Altitude m</span></div>
+      <div class="stat"><b id="lSpd">–</b><span>Speed km/h</span></div>
+      <div class="stat"><b id="lHdg">–</b><span>Heading °</span></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="btnLive" class="primary">Start live GPS</button>
+      <button id="btnMark" disabled>Quick mark</button>
+      <button id="btnShareLive" disabled>Share position</button>
+    </div>
+    <p class="note">Quick mark saves a single fix (fast, less precise). For a survey-grade point use <b>Averaged capture</b> below.</p>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Map</h2>
+      <div class="row" style="align-items:center">
+        <select id="mapLayer" aria-label="Map type">
+          <option value="topo">Topographic</option>
+          <option value="osm">Streets</option>
+          <option value="sat">Satellite</option>
+        </select>
+        <button id="btnFollow" class="small">Centre on me</button>
+      </div>
+    </div>
+    <div id="map"></div>
+    <div class="row" style="margin-top:12px">
+      <label>Contour interval
+        <select id="cInt">
+          <option value="1">1 m</option><option value="2">2 m</option><option value="5">5 m</option>
+          <option value="10">10 m</option><option value="20">20 m</option><option value="50">50 m</option>
+        </select>
+      </label>
+      <button id="btnContours" class="primary">Contours for this view</button>
+      <button id="btnHideC" disabled>Hide contours</button>
+    </div>
+    <div id="cDl" class="row" style="margin-top:10px;align-items:center" hidden>
+      <span id="cInfo" class="note" style="margin:0;flex:1 1 200px"></span>
+      <button id="cKML" class="small">KML</button>
+      <button id="cGeo" class="small">GeoJSON</button>
+      <button id="cDXF" class="small">DXF (UTM)</button>
+    </div>
+    <p class="note">Tap the map for a spot's grid reference and elevation. Map areas you have opened stay available offline. Contours are built on the phone from global elevation data (SRTM, about 30 m grid, height error of a few metres): good for planning and site layout, not a replacement for a levelled survey.</p>
+  </section>
+
+  <section>
+    <h2>Averaged capture</h2>
     <div class="stats">
       <div class="stat"><b id="sAcc">–</b><span>Last fix ± m</span></div>
       <div class="stat"><b id="sN">0</b><span>Fixes used</span></div>
@@ -112,9 +209,10 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
   <section>
     <h2>Averaged position (WGS84)</h2>
     <div class="coords">
+      <div class="coord"><span>MGRS</span><code id="cMGRS">–</code><button data-copy="cMGRS">Copy</button></div>
+      <div class="coord"><span>UTM</span><code id="cUTM">–</code><button data-copy="cUTM">Copy</button></div>
       <div class="coord"><span>Decimal</span><code id="cDD">–</code><button data-copy="cDD">Copy</button></div>
       <div class="coord"><span>DMS</span><code id="cDMS">–</code><button data-copy="cDMS">Copy</button></div>
-      <div class="coord"><span>UTM</span><code id="cUTM">–</code><button data-copy="cUTM">Copy</button></div>
       <div class="coord"><span>Altitude</span><code id="cAlt">–</code><button data-copy="cAlt">Copy</button></div>
     </div>
     <form id="saveForm" class="row" style="margin-top:14px">
@@ -125,18 +223,68 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
   </section>
 
   <section>
-    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
-      <h2 style="margin:0">Saved points</h2>
+    <h2>Go to a point</h2>
+    <div class="row">
+      <label class="grow">Coordinates: MGRS, UTM, decimal or DMS
+        <input id="tgtIn" autocomplete="off" autocapitalize="characters" spellcheck="false"
+               placeholder="35K NS 52943 58952  ·  35K 552943 7658952  ·  -21.17, 27.51">
+      </label>
+      <label class="grow">Name (optional)<input id="tgtName" placeholder="e.g. BH-02 site"></label>
+    </div>
+    <p id="tgtParsed" class="note">Type or paste a coordinate, or press Go on a saved point.</p>
+    <div class="row" style="margin-top:10px">
+      <button id="btnGo" class="primary" disabled>Navigate here</button>
+      <button id="btnAddTgt" disabled>Save as point</button>
+    </div>
+
+    <div id="navBox" hidden>
+      <div class="nav">
+        <svg viewBox="-110 -110 220 220" role="img" aria-label="Direction to the target">
+          <g id="dial">
+            <circle class="c-ring" r="100"></circle>
+            <g id="ticks"></g>
+            <text class="c-n" x="0" y="-70" text-anchor="middle">N</text>
+            <text class="c-lbl" x="74" y="5" text-anchor="middle">E</text>
+            <text class="c-lbl" x="0" y="82" text-anchor="middle">S</text>
+            <text class="c-lbl" x="-74" y="5" text-anchor="middle">W</text>
+          </g>
+          <g id="arrow"><path class="c-arrow" d="M0,-92 L24,14 L0,-4 L-24,14 Z"></path></g>
+          <circle class="c-hub" r="5"></circle>
+        </svg>
+        <div>
+          <div class="navname" id="navName">–</div>
+          <b class="navdist" id="navDist">–</b>
+          <div class="coords nocopy">
+            <div class="coord"><span>True bearing</span><code id="navTrue">–</code></div>
+            <div class="coord"><span>Magnetic</span><code id="navMag">–</code></div>
+            <div class="coord"><span>Grid (UTM)</span><code id="navGrid">–</code></div>
+            <div class="coord"><span>Target</span><code id="navTgt">–</code></div>
+          </div>
+        </div>
+      </div>
+      <p class="note" id="navNote"></p>
+      <div class="row" style="margin-top:10px">
+        <label>Magnetic declination (° east +, west −)<input id="decl" type="number" step="0.1" min="-60" max="60" value="0"></label>
+        <button id="btnCompass">Use compass</button>
+        <button id="btnNavStop">Stop</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Saved points</h2>
       <div class="row">
-        <button id="expKML">Export KML</button>
-        <button id="expCSV">Export CSV</button>
-        <button id="expGeo">Export GeoJSON</button>
+        <button id="expKML" class="small">KML</button>
+        <button id="expGPX" class="small">GPX</button>
+        <button id="expCSV" class="small">CSV</button>
+        <button id="expGeo" class="small">GeoJSON</button>
       </div>
     </div>
     <p id="emptyMsg" class="empty">No points yet. Capture a position, name it and press Save point. Points stay on this device until you clear them.</p>
     <div class="table-wrap" id="tableWrap" hidden>
       <table>
-        <thead><tr><th>Name</th><th>Lat</th><th>Lon</th><th>± m</th><th>UTM</th><th>Fixes</th><th>Time</th><th></th></tr></thead>
+        <thead><tr><th></th><th>Name</th><th>MGRS</th><th>± m</th><th>Lat</th><th>Lon</th><th>UTM</th><th>Fixes</th><th>Time</th><th></th></tr></thead>
         <tbody id="tbody"></tbody>
       </table>
     </div>
@@ -145,42 +293,209 @@ td button{padding:4px 8px;min-height:32px;font-size:.78rem}
 </main>
 <div id="toast" class="toast" hidden></div>
 
+<script src="lib/leaflet.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const STORE = "spl.points.v1";
+const STORE = "spl.points.v1", SETTINGS = "spl.settings.v1";
+const D2R = Math.PI/180, R2D = 180/Math.PI;
 
-/* ---------- geodesy ---------- */
-function toUTM(lat, lon){
-  const a=6378137, f=1/298.257223563, k0=0.9996, e2=f*(2-f), ep2=e2/(1-e2);
+/* ---------- geodesy (WGS84) ---------- */
+/*GEO-START*/
+const WGS_A=6378137, WGS_F=1/298.257223563, K0=0.9996;
+const BANDS="CDEFGHJKLMNPQRSTUVWX";
+const MGRS_COL=["ABCDEFGH","JKLMNPQR","STUVWXYZ"], MGRS_ROW="ABCDEFGHJKLMNPQRSTUV";
+
+function utmZoneOf(lat, lon){
   let zone=Math.floor((lon+180)/6)+1;
+  if(zone>60) zone=60;
   if(lat>=56&&lat<64&&lon>=3&&lon<12) zone=32;
-  if(lat>=72&&lat<84){ if(lon>=0&&lon<9)zone=31; else if(lon<21)zone=33; else if(lon<33)zone=35; else if(lon<42)zone=37; }
-  const φ=lat*Math.PI/180, λ=lon*Math.PI/180, λ0=((zone-1)*6-180+3)*Math.PI/180;
-  const s=Math.sin(φ), c=Math.cos(φ), t=Math.tan(φ);
-  const N=a/Math.sqrt(1-e2*s*s), T=t*t, C=ep2*c*c, A=c*(λ-λ0);
-  const e4=e2*e2, e6=e4*e2;
-  const M=a*((1-e2/4-3*e4/64-5*e6/256)*φ-(3*e2/8+3*e4/32+45*e6/1024)*Math.sin(2*φ)
-    +(15*e4/256+45*e6/1024)*Math.sin(4*φ)-(35*e6/3072)*Math.sin(6*φ));
-  const E=k0*N*(A+(1-T+C)*A**3/6+(5-18*T+T*T+72*C-58*ep2)*A**5/120)+500000;
-  let Nn=k0*(M+N*t*(A*A/2+(5-T+9*C+4*C*C)*A**4/24+(61-58*T+T*T+600*C-330*ep2)*A**6/720));
-  if(lat<0) Nn+=10000000;
-  const band="CDEFGHJKLMNPQRSTUVWXX"[Math.max(0,Math.min(20,Math.floor((lat+80)/8)))];
-  return {zone, band, E, N:Nn, hemi: lat<0?"S":"N"};
+  if(lat>=72&&lat<84){ if(lon>=0&&lon<9)zone=31; else if(lon>=9&&lon<21)zone=33; else if(lon>=21&&lon<33)zone=35; else if(lon>=33&&lon<42)zone=37; }
+  return zone;
 }
+function toUTM(lat, lon, forceZone){
+  const e2=WGS_F*(2-WGS_F), ep2=e2/(1-e2);
+  const zone=forceZone||utmZoneOf(lat,lon);
+  const φ=lat*D2R, λ=lon*D2R, λ0=((zone-1)*6-180+3)*D2R;
+  const s=Math.sin(φ), c=Math.cos(φ), t=Math.tan(φ);
+  const N=WGS_A/Math.sqrt(1-e2*s*s), T=t*t, C=ep2*c*c, A=c*(λ-λ0);
+  const e4=e2*e2, e6=e4*e2;
+  const M=WGS_A*((1-e2/4-3*e4/64-5*e6/256)*φ-(3*e2/8+3*e4/32+45*e6/1024)*Math.sin(2*φ)
+    +(15*e4/256+45*e6/1024)*Math.sin(4*φ)-(35*e6/3072)*Math.sin(6*φ));
+  const E=K0*N*(A+(1-T+C)*A**3/6+(5-18*T+T*T+72*C-58*ep2)*A**5/120)+500000;
+  let Nn=K0*(M+N*t*(A*A/2+(5-T+9*C+4*C*C)*A**4/24+(61-58*T+T*T+600*C-330*ep2)*A**6/720));
+  if(lat<0) Nn+=10000000;
+  const band=BANDS[Math.max(0,Math.min(19,Math.floor((lat+80)/8)))];
+  return {zone, band, E, N:Nn, south: lat<0};
+}
+function fromUTM(zone, south, E, N){
+  const e2=WGS_F*(2-WGS_F), ep2=e2/(1-e2), e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
+  const x=E-500000, y=south?N-10000000:N;
+  const mu=(y/K0)/(WGS_A*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256));
+  const φ1=mu+(3*e1/2-27*e1**3/32)*Math.sin(2*mu)+(21*e1*e1/16-55*e1**4/32)*Math.sin(4*mu)
+    +(151*e1**3/96)*Math.sin(6*mu)+(1097*e1**4/512)*Math.sin(8*mu);
+  const s=Math.sin(φ1), c=Math.cos(φ1), t=Math.tan(φ1);
+  const N1=WGS_A/Math.sqrt(1-e2*s*s), T1=t*t, C1=ep2*c*c;
+  const R1=WGS_A*(1-e2)/Math.pow(1-e2*s*s,1.5), D=x/(N1*K0);
+  const lat=φ1-(N1*t/R1)*(D*D/2-(5+3*T1+10*C1-4*C1*C1-9*ep2)*D**4/24
+    +(61+90*T1+298*C1+45*T1*T1-252*ep2-3*C1*C1)*D**6/720);
+  const lon=((zone-1)*6-180+3)*D2R+(D-(1+2*T1+C1)*D**3/6+(5-2*C1+28*T1-3*C1*C1+8*ep2+24*T1*T1)*D**5/120)/c;
+  return {lat:lat*R2D, lon:lon*R2D};
+}
+function fmtUTM(lat, lon, dp){
+  const u=toUTM(lat,lon); dp=dp==null?0:dp;
+  return `${u.zone}${u.band} ${u.E.toFixed(dp)} E ${u.N.toFixed(dp)} N`;
+}
+/* MGRS: digits = 1..5 per axis (5 = 1 m). References are truncated, as the standard requires. */
+function toMGRS(lat, lon, digits){
+  if(!(lat>=-80&&lat<84)) return "outside MGRS/UTM (polar)";
+  digits=digits||5;
+  const u=toUTM(lat,lon);
+  const e100=Math.floor(u.E/1e5), n100=Math.floor((u.N%2e6)/1e5);
+  const col=MGRS_COL[(u.zone-1)%3][e100-1];
+  const row=MGRS_ROW[(n100+(u.zone%2===0?5:0))%20];
+  if(!col||!row) return "–";
+  const div=Math.pow(10,5-digits);
+  const e=String(Math.floor((u.E%1e5)/div+1e-9)).padStart(digits,"0");
+  const n=String(Math.floor((u.N%1e5)/div+1e-9)).padStart(digits,"0");
+  return `${u.zone}${u.band} ${col}${row} ${e} ${n}`;
+}
+/* Returns {lat, lon, cell} for the centre of the referenced cell (cell = size in m), or null. */
+function parseMGRS(str){
+  const m=str.toUpperCase().replace(/[\s-]+/g,"").match(/^(\d{1,2})([C-HJ-NP-X])([A-HJ-NP-Z])([A-HJ-NP-V])(\d*)$/);
+  if(!m) return null;
+  const zone=+m[1], band=m[2], digs=m[5];
+  if(zone<1||zone>60||digs.length%2||digs.length>10) return null;
+  const k=digs.length/2, cell=Math.pow(10,5-k), half=k<5?cell/2:0;
+  const ci=MGRS_COL[(zone-1)%3].indexOf(m[3]); if(ci<0) return null;
+  let ri=MGRS_ROW.indexOf(m[4]); if(zone%2===0) ri=(ri+15)%20;
+  const E=(ci+1)*1e5+(k?+digs.slice(0,k)*cell:0)+half;
+  let N=ri*1e5+(k?+digs.slice(k)*cell:0)+half;
+  const bandLat=-80+BANDS.indexOf(band)*8, south=band<"N";
+  const cm=(zone-1)*6-180+3;
+  // Row letters repeat every 2000 km: lift N into the latitude band (150 km slack for zone-edge curvature).
+  const minN=toUTM(bandLat, cm, zone).N;
+  while(N < minN-1.5e5) N+=2e6;
+  const p=fromUTM(zone, south, E, N);
+  if(Math.abs(p.lat)>90) return null;
+  return {lat:p.lat, lon:p.lon, cell:k<5?cell:1, kind:"MGRS"};
+}
+function parseUTM(str){
+  const m=str.toUpperCase().trim().match(/^(\d{1,2})\s*([C-HJ-NP-X])[\s,]+(\d{5,7}(?:\.\d+)?)\s*M?\s*E?[\s,]+(\d{1,8}(?:\.\d+)?)\s*M?\s*N?$/);
+  if(!m) return null;
+  const zone=+m[1], band=m[2], E=+m[3], N=+m[4];
+  if(zone<1||zone>60||E<100000||E>900000||N<0||N>10000000) return null;
+  const p=fromUTM(zone, band<"N", E, N);
+  return {lat:p.lat, lon:p.lon, cell:1, kind:"UTM"};
+}
+function parseLatLon(str){
+  const s=str.trim();
+  let m=s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if(m){ const lat=+m[1], lon=+m[2]; if(Math.abs(lat)<=90&&Math.abs(lon)<=180) return {lat, lon, cell:0, kind:"decimal degrees"}; return null; }
+  const re=/(\d{1,3}(?:\.\d+)?)\s*°\s*(?:(\d{1,2}(?:\.\d+)?)\s*['′]\s*)?(?:(\d{1,2}(?:\.\d+)?)\s*["″]\s*)?([NSEW])/gi;
+  let lat=null, lon=null, x;
+  while((x=re.exec(s))){
+    const v=(+x[1])+(x[2]?+x[2]/60:0)+(x[3]?+x[3]/3600:0), h=x[4].toUpperCase();
+    if(h==="N"||h==="S") lat=h==="S"?-v:v; else lon=h==="W"?-v:v;
+  }
+  if(lat!=null&&lon!=null&&Math.abs(lat)<=90&&Math.abs(lon)<=180) return {lat, lon, cell:0, kind:"DMS"};
+  return null;
+}
+function parseAny(str){
+  if(!str||!str.trim()) return null;
+  return parseMGRS(str)||parseUTM(str)||parseLatLon(str);
+}
+function mPerDeg(lat){
+  const φ=lat*D2R;
+  return {lat:111132.92-559.82*Math.cos(2*φ)+1.175*Math.cos(4*φ), lon:111412.84*Math.cos(φ)-93.5*Math.cos(3*φ)};
+}
+/* Distance (m) and true bearing (°) from a to b. Local ellipsoidal plane under 20 km, great circle beyond. */
+function distBearing(a, b){
+  const k=mPerDeg((a.lat+b.lat)/2), dx=(b.lon-a.lon)*k.lon, dy=(b.lat-a.lat)*k.lat;
+  let d=Math.hypot(dx,dy), brg=(Math.atan2(dx,dy)*R2D+360)%360;
+  if(d>20000){
+    const φ1=a.lat*D2R, φ2=b.lat*D2R, dλ=(b.lon-a.lon)*D2R;
+    const h=Math.sin((φ2-φ1)/2)**2+Math.cos(φ1)*Math.cos(φ2)*Math.sin(dλ/2)**2;
+    d=2*6371008.8*Math.asin(Math.min(1,Math.sqrt(h)));
+    brg=(Math.atan2(Math.sin(dλ)*Math.cos(φ2), Math.cos(φ1)*Math.sin(φ2)-Math.sin(φ1)*Math.cos(φ2)*Math.cos(dλ))*R2D+360)%360;
+  }
+  return {d, brg};
+}
+/* Grid convergence (°): angle from true north to UTM grid north at this point. */
+function convergence(lat, lon){
+  const zone=utmZoneOf(lat,lon), λ0=(zone-1)*6-180+3;
+  return Math.atan(Math.tan((lon-λ0)*D2R)*Math.sin(lat*D2R))*R2D;
+}
+/*GEO-END*/
 function fmtDMS(v, pos, neg){
   const h=v<0?neg:pos; v=Math.abs(v);
   let d=Math.floor(v), m=Math.floor((v-d)*60), s=((v-d)*60-m)*60;
   if(s>=59.9995){s=0;m++;} if(m>=60){m=0;d++;}
   return `${d}°${String(m).padStart(2,"0")}′${s.toFixed(3).padStart(6,"0")}″${h}`;
 }
-function mPerDeg(lat){
-  const φ=lat*Math.PI/180;
-  return {lat:111132.92-559.82*Math.cos(2*φ)+1.175*Math.cos(4*φ), lon:111412.84*Math.cos(φ)-93.5*Math.cos(3*φ)};
+const norm360=v=>((v%360)+360)%360;
+const fmtDeg=v=>`${String(Math.round(norm360(v))%360).padStart(3,"0")}°`;
+const fmtDist=d=>d<1000?`${d<10?d.toFixed(1):Math.round(d)} m`:`${(d/1000).toFixed(d<10000?2:1)} km`;
+
+/* ---------- settings ---------- */
+let settings={digits:5, decl:0, night:false};
+try{ Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS)||"{}")); }catch(_){}
+function saveSettings(){ try{ localStorage.setItem(SETTINGS, JSON.stringify(settings)); }catch(_){} }
+const digits=()=>settings.digits;
+
+/* ---------- screen wake lock (while any GPS watch runs) ---------- */
+let wakeLock=null;
+async function syncWake(){
+  const need = watchId!=null || liveId!=null;
+  if(need && !wakeLock && navigator.wakeLock && document.visibilityState==="visible"){
+    try{ wakeLock=await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release",()=>{ wakeLock=null; }); }catch(_){}
+  } else if(!need && wakeLock){ try{ wakeLock.release(); }catch(_){} wakeLock=null; }
 }
 
-/* ---------- capture state ---------- */
-let samples=[], watchId=null, startTime=0, tick=null, wakeLock=null, lastAcc=null, result=null;
+/* ---------- live position ---------- */
+let liveId=null, live=null;
+function setLive(c, t){
+  live={lat:c.latitude, lon:c.longitude, acc:c.accuracy, alt:c.altitude, altAcc:c.altitudeAccuracy,
+        speed:c.speed, heading:c.heading, t:t||Date.now()};
+  renderLive(); renderNav(); updateMapLive();
+}
+function renderLive(){
+  const has=!!live;
+  $("lMGRS").textContent = has?toMGRS(live.lat,live.lon,digits()):"–";
+  $("lUTM").textContent = has?fmtUTM(live.lat,live.lon,0):"–";
+  $("lDD").textContent = has?`${live.lat.toFixed(6)}, ${live.lon.toFixed(6)}`:"–";
+  $("lAcc").textContent = has?live.acc.toFixed(1):"–";
+  $("lAlt").textContent = has&&live.alt!=null?Math.round(live.alt):"–";
+  $("lSpd").textContent = has&&live.speed!=null&&!isNaN(live.speed)?(live.speed*3.6).toFixed(1):"–";
+  $("lHdg").textContent = has&&live.heading!=null&&!isNaN(live.heading)&&live.speed>0.5?fmtDeg(live.heading):"–";
+  $("btnMark").disabled=!has; $("btnShareLive").disabled=!has;
+}
+function startLive(){
+  if(liveId!=null) return;
+  if(!("geolocation" in navigator)){ toast("This browser has no GPS access."); return; }
+  liveId=navigator.geolocation.watchPosition(p=>setLive(p.coords,p.timestamp), onErr, {enableHighAccuracy:true,maximumAge:0,timeout:30000});
+  $("btnLive").textContent="Stop live GPS"; $("btnLive").classList.remove("primary");
+  syncWake();
+}
+function stopLive(){
+  if(liveId!=null) navigator.geolocation.clearWatch(liveId);
+  liveId=null; $("btnLive").textContent="Start live GPS"; $("btnLive").classList.add("primary");
+  syncWake();
+}
+$("btnLive").onclick=()=>{ if(liveId!=null){ if(nav){ toast("Stop navigating first, it needs live GPS."); return; } stopLive(); } else startLive(); };
+$("mgrsDigits").value=String(settings.digits);
+$("mgrsDigits").onchange=e=>{ settings.digits=+e.target.value; saveSettings(); renderLive(); render(); renderTable(); renderNav(); };
+$("btnMark").onclick=()=>{
+  if(!live) return;
+  const def=`Mark ${points.length+1}`;
+  const name=prompt("Name for this point", def); if(name===null) return;
+  addPoint({name:name.trim()||def, notes:"Quick mark (single fix)", lat:live.lat, lon:live.lon, alt:live.alt,
+            est:live.acc, rms:null, n:1, duration:0, source:"single fix"});
+};
+$("btnShareLive").onclick=()=>{ if(live) sharePoint({name:"My position", lat:live.lat, lon:live.lon, est:live.acc}); };
+
+/* ---------- averaged capture ---------- */
+let samples=[], watchId=null, startTime=0, tick=null, lastAcc=null, result=null;
 
 function compute(){
   if(!samples.length) return null;
@@ -212,14 +527,16 @@ function render(){
   const st=$("status");
   if(watchId!=null){ st.className="pill live"; st.textContent = samples.length?`Capturing · ±${result.est.toFixed(1)} m`:"Waiting for GPS…"; }
   else if(result){ const q=quality(result.est); st.className="pill "+q; st.textContent=`${q[0].toUpperCase()+q.slice(1)} · ±${result.est.toFixed(1)} m`; }
+  else if(nav){ st.className="pill live"; st.textContent="Navigating"; }
+  else if(liveId!=null){ st.className="pill live"; st.textContent="Live GPS"; }
   else { st.className="pill idle"; st.textContent="Idle"; }
   if(result){
-    const u=toUTM(result.lat,result.lon);
+    $("cMGRS").textContent=toMGRS(result.lat,result.lon,digits());
+    $("cUTM").textContent=fmtUTM(result.lat,result.lon,2);
     $("cDD").textContent=`${result.lat.toFixed(7)}, ${result.lon.toFixed(7)}`;
     $("cDMS").textContent=`${fmtDMS(result.lat,"N","S")} ${fmtDMS(result.lon,"E","W")}`;
-    $("cUTM").textContent=`${u.zone}${u.band} ${u.E.toFixed(2)} E ${u.N.toFixed(2)} N`;
     $("cAlt").textContent=result.alt==null?"not reported":`${result.alt.toFixed(1)} m ±${result.altAcc.toFixed(1)} (ellipsoidal)`;
-  } else ["cDD","cDMS","cUTM","cAlt"].forEach(id=>$(id).textContent="–");
+  } else ["cMGRS","cUTM","cDD","cDMS","cAlt"].forEach(id=>$(id).textContent="–");
   $("btnSave").disabled = !result;
   draw();
 }
@@ -250,9 +567,9 @@ function draw(){
   ctx.lineWidth=4; ctx.beginPath(); ctx.moveTo(cx-14,cy); ctx.lineTo(cx+14,cy); ctx.moveTo(cx,cy-14); ctx.lineTo(cx,cy+14); ctx.stroke();
 }
 
-/* ---------- controls ---------- */
 function onPos(p){
   const c=p.coords; lastAcc=c.accuracy;
+  setLive(c, p.timestamp);
   if(c.accuracy <= Number($("cutoff").value||15)){
     samples.push({lat:c.latitude, lon:c.longitude, acc:Math.max(c.accuracy,0.5), alt:c.altitude, altAcc:c.altitudeAccuracy, t:p.timestamp||Date.now()});
   }
@@ -262,31 +579,146 @@ function onErr(e){
   const msg = e.code===1 ? "Location permission was refused. Allow location for this page in the browser settings."
     : e.code===2 ? "No GPS signal. Move to open sky and try again." : "GPS timed out. Still trying…";
   toast(msg);
-  if(e.code===1) stop();
+  if(e.code===1){ stop(); stopNav(); stopLive(); }
 }
-async function start(){
+function start(){
   if(!("geolocation" in navigator)){ toast("This browser has no GPS access."); return; }
   samples=[]; lastAcc=null; startTime=Date.now();
   watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:0,timeout:30000});
   $("btnStart").disabled=true; $("btnStop").disabled=false;
-  try{ if(navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen"); }catch(_){}
+  syncWake();
   tick=setInterval(()=>{ render(); const tgt=Number($("target").value||0); if(tgt>0 && (Date.now()-startTime)/1000>=tgt) stop(); },1000);
   render();
 }
 function stop(){
   if(watchId!=null) navigator.geolocation.clearWatch(watchId);
   watchId=null; clearInterval(tick);
-  try{ if(wakeLock) wakeLock.release(); }catch(_){} wakeLock=null;
+  syncWake();
   $("btnStart").disabled=false; $("btnStop").disabled=true;
   $("btnStart").textContent = samples.length ? "Capture again" : "Start capture";
   render();
 }
 function reset(){ stop(); samples=[]; lastAcc=null; $("btnStart").textContent="Start capture"; render(); }
 
+/* ---------- navigation ---------- */
+let nav=null;            // {name, lat, lon}
+let compass=null, compassAt=0, compassOn=false;
+(function buildTicks(){
+  const g=$("ticks"), ns="http://www.w3.org/2000/svg";
+  for(let a=0;a<360;a+=10){
+    const major=a%90===0, r1=major?84:90, l=document.createElementNS(ns,"line");
+    const s=Math.sin(a*D2R), c=Math.cos(a*D2R);
+    l.setAttribute("x1",s*r1); l.setAttribute("y1",-c*r1); l.setAttribute("x2",s*100); l.setAttribute("y2",-c*100);
+    l.setAttribute("class", major?"c-tick major":"c-tick"); g.appendChild(l);
+  }
+})();
+function startNav(t){
+  nav={name:t.name||"Target", lat:t.lat, lon:t.lon};
+  $("navBox").hidden=false;
+  startLive();
+  renderNav(); render();
+  $("navBox").scrollIntoView({behavior:"smooth", block:"center"});
+}
+function stopNav(){
+  nav=null; $("navBox").hidden=true;
+  updateMapNav(); render();
+}
+let navRAF=0;
+function renderNav(){
+  if(!nav || navRAF) return;
+  navRAF=requestAnimationFrame(()=>{ navRAF=0; drawNav(); });
+}
+function drawNav(){
+  if(!nav) return;
+  $("navName").textContent=nav.name;
+  $("navTgt").textContent=toMGRS(nav.lat,nav.lon,digits());
+  const decl=settings.decl||0;
+  // Heading of the phone (true north), from compass if fresh, else from GPS course when moving.
+  let heading=null, src="";
+  if(compass!=null && Date.now()-compassAt<3000){ heading=norm360(compass+decl); src="compass"; }
+  else if(live && live.speed>1 && live.heading!=null && !isNaN(live.heading)){ heading=live.heading; src="GPS course"; }
+  $("dial").setAttribute("transform", `rotate(${heading==null?0:-heading})`);
+  if(!live){
+    $("navDist").textContent="Waiting for GPS…"; $("navDist").className="navdist";
+    ["navTrue","navMag","navGrid"].forEach(id=>$(id).textContent="–");
+    $("arrow").setAttribute("transform","rotate(0)");
+    $("navNote").textContent="Live GPS is starting. Go outside with a clear view of the sky.";
+    return;
+  }
+  const r=distBearing(live, nav);
+  const gridBrg=norm360(r.brg-convergence(live.lat,live.lon));
+  $("navTrue").textContent=fmtDeg(r.brg);
+  $("navMag").textContent=fmtDeg(r.brg-decl)+(decl?"":" (set declination)");
+  $("navGrid").textContent=fmtDeg(gridBrg);
+  $("arrow").setAttribute("transform", `rotate(${heading==null?r.brg:r.brg-heading})`);
+  const here = r.d <= Math.max(3, live.acc);
+  $("navDist").textContent = here ? "At the point" : fmtDist(r.d);
+  $("navDist").className = "navdist"+(here?" arrived":"");
+  let note = heading==null
+    ? "Arrow is north-up (no compass): face north on the dial, then follow the arrow. Press Use compass to turn the dial with the phone."
+    : `Arrow turns with the phone (${src}). Hold the phone flat, top pointing ahead.`;
+  note += ` GPS ±${live.acc.toFixed(0)} m` + (here?" — you are within GPS accuracy of the target.":".");
+  $("navNote").textContent=note;
+  updateMapNav();
+}
+function onOrient(e){
+  let h=null;
+  if(typeof e.webkitCompassHeading==="number" && !isNaN(e.webkitCompassHeading)) h=e.webkitCompassHeading;
+  else if((e.absolute || e.type==="deviceorientationabsolute") && e.alpha!=null) h=360-e.alpha;
+  if(h==null) return;
+  const so=(screen.orientation && typeof screen.orientation.angle==="number") ? screen.orientation.angle : (window.orientation||0);
+  h=norm360(h+so);
+  // Smooth on the circle so the needle doesn't jitter.
+  if(compass==null) compass=h;
+  else { const d=((h-compass+540)%360)-180; compass=norm360(compass+d*0.25); }
+  compassAt=Date.now(); renderNav();
+}
+async function enableCompass(){
+  if(compassOn){ toast("Compass is on. Wave the phone in a figure-8 if it seems wrong."); return; }
+  try{
+    if(typeof DeviceOrientationEvent!=="undefined" && typeof DeviceOrientationEvent.requestPermission==="function"){
+      const r=await DeviceOrientationEvent.requestPermission(); if(r!=="granted"){ toast("Compass permission refused."); return; }
+    }
+  }catch(_){ toast("Compass permission failed."); return; }
+  if("ondeviceorientationabsolute" in window) addEventListener("deviceorientationabsolute", onOrient);
+  else addEventListener("deviceorientation", onOrient);
+  compassOn=true; $("btnCompass").textContent="Compass on";
+  setTimeout(()=>{ if(compass==null) toast("No compass reading. This phone may not have a magnetometer: the arrow stays north-up."); }, 2500);
+}
+$("btnCompass").onclick=enableCompass;
+$("btnNavStop").onclick=stopNav;
+$("decl").value=settings.decl;
+$("decl").oninput=e=>{ const v=parseFloat(e.target.value); settings.decl=isNaN(v)?0:Math.max(-60,Math.min(60,v)); saveSettings(); renderNav(); };
+
+let parsedTgt=null;
+function readTarget(){
+  const p=parseAny($("tgtIn").value);
+  parsedTgt=p;
+  $("btnGo").disabled=!p; $("btnAddTgt").disabled=!p;
+  if(!$("tgtIn").value.trim()){ $("tgtParsed").textContent="Type or paste a coordinate, or press Go on a saved point."; return; }
+  $("tgtParsed").textContent = p
+    ? `Read as ${p.kind}: ${toMGRS(p.lat,p.lon,5)} · ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`+(p.cell>1?` (centre of ${p.cell} m square)`:"")
+    : "Not recognised. Examples: 35K NS 52943 58952 · 35K 552943 7658952 · -21.17, 27.51 · 21°10′12″S 27°30′36″E";
+}
+$("tgtIn").addEventListener("input", readTarget);
+$("btnGo").onclick=()=>{ if(parsedTgt) startNav({name:$("tgtName").value.trim()||$("tgtIn").value.trim(), lat:parsedTgt.lat, lon:parsedTgt.lon}); };
+$("btnAddTgt").onclick=()=>{
+  if(!parsedTgt) return;
+  addPoint({name:$("tgtName").value.trim()||`Planned ${points.length+1}`, notes:`Entered as ${parsedTgt.kind}: ${$("tgtIn").value.trim()}`,
+            lat:parsedTgt.lat, lon:parsedTgt.lon, alt:null, est:null, rms:null, n:0, duration:0, source:"entered"});
+  $("tgtName").value="";
+};
+
 /* ---------- saved points ---------- */
 function load(){ try{ return JSON.parse(localStorage.getItem(STORE)||"[]"); }catch(_){ return []; } }
 function persist(list){ try{ localStorage.setItem(STORE, JSON.stringify(list)); }catch(_){ toast("Could not save on this device."); } }
 let points=load();
+function addPoint(p){
+  points.forEach(q=>delete q._confirm);
+  points.push(Object.assign({id:Date.now(), time:new Date().toISOString()}, p));
+  persist(points); renderTable(); toast(`Saved “${p.name}”`);
+}
+const estTxt=p=>p.est==null?"entered":p.est.toFixed(1);
 
 function renderTable(){
   const tb=$("tbody"); tb.textContent="";
@@ -294,23 +726,42 @@ function renderTable(){
   points.forEach((p,i)=>{
     const tr=document.createElement("tr");
     const u=toUTM(p.lat,p.lon);
-    const cells=[p.name, p.lat.toFixed(7), p.lon.toFixed(7), p.est.toFixed(1), `${u.zone}${u.band} ${u.E.toFixed(1)} ${u.N.toFixed(1)}`, p.n, new Date(p.time).toLocaleString()];
-    cells.forEach((v,j)=>{const td=document.createElement("td"); td.textContent=v; if(j>0&&j<6) td.className="num"; tr.appendChild(td);});
-    const td=document.createElement("td"); const b=document.createElement("button");
+    const go=document.createElement("td"), gb=document.createElement("button");
+    gb.textContent="Go"; gb.onclick=()=>startNav(p); go.appendChild(gb); tr.appendChild(go);
+    const cells=[p.name, toMGRS(p.lat,p.lon,digits()), estTxt(p), p.lat.toFixed(7), p.lon.toFixed(7),
+      `${u.zone}${u.band} ${u.E.toFixed(1)} ${u.N.toFixed(1)}`, p.n, new Date(p.time).toLocaleString()];
+    cells.forEach((v,j)=>{const td=document.createElement("td"); td.textContent=v; if(j>0&&j<7) td.className="num"; tr.appendChild(td);});
+    const td=document.createElement("td");
+    const sb=document.createElement("button"); sb.textContent="Share"; sb.onclick=()=>sharePoint(p); td.appendChild(sb);
+    const b=document.createElement("button");
     b.textContent = p._confirm ? "Confirm" : "Delete";
     b.onclick=()=>{ if(p._confirm){ points.splice(i,1); persist(points); } else { points.forEach(q=>delete q._confirm); p._confirm=true; } renderTable(); };
     td.appendChild(b); tr.appendChild(td); tb.appendChild(tr);
   });
+  renderMapPoints();
 }
 
 $("saveForm").addEventListener("submit",e=>{
   e.preventDefault(); if(!result) return;
-  points.push({id:Date.now(), name:$("pName").value.trim()||`Point ${points.length+1}`, notes:$("pNotes").value.trim(),
-    lat:result.lat, lon:result.lon, alt:result.alt, est:result.est, rms:result.rms, n:result.n, duration:Math.round(result.elapsed), time:new Date().toISOString()});
-  points.forEach(q=>delete q._confirm);
-  persist(points); renderTable(); $("pName").value=""; $("pNotes").value=""; toast("Point saved");
+  addPoint({name:$("pName").value.trim()||`Point ${points.length+1}`, notes:$("pNotes").value.trim(),
+    lat:result.lat, lon:result.lon, alt:result.alt, est:result.est, rms:result.rms, n:result.n, duration:Math.round(result.elapsed), source:"averaged"});
+  $("pName").value=""; $("pNotes").value="";
 });
 
+/* ---------- share ---------- */
+function pointText(p){
+  return `${p.name}\nMGRS ${toMGRS(p.lat,p.lon,5)}\nUTM ${fmtUTM(p.lat,p.lon,1)}\nLat, lon ${p.lat.toFixed(7)}, ${p.lon.toFixed(7)}`
+    + (p.est!=null?`\n±${p.est.toFixed(1)} m`:"")
+    + `\nhttps://www.google.com/maps/search/?api=1&query=${p.lat.toFixed(7)},${p.lon.toFixed(7)}`;
+}
+async function sharePoint(p){
+  const text=pointText(p);
+  if(navigator.share){ try{ await navigator.share({title:p.name, text}); return; }catch(e){ if(e && e.name==="AbortError") return; } }
+  try{ await navigator.clipboard.writeText(text); toast("Copied. Paste it into WhatsApp or SMS."); }
+  catch(_){ prompt("Copy this:", text); }
+}
+
+/* ---------- export ---------- */
 async function download(name, text, type){
   if(!points.length){ toast("No saved points to export."); return; }
   const cap=window.Capacitor;
@@ -328,22 +779,340 @@ async function download(name, text, type){
 }
 const xml=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
 const stamp=()=>new Date().toISOString().slice(0,10);
+const descOf=p=>`MGRS ${toMGRS(p.lat,p.lon,5)}, `+(p.est==null?"entered coordinate":`±${p.est.toFixed(1)} m, ${p.n} fixes over ${p.duration}s`)+`, ${p.time}${p.notes?"\n"+p.notes:""}`;
 $("expKML").onclick=()=>download(`survey-points-${stamp()}.kml`,
 `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Survey points ${stamp()}</name>
-${points.map(p=>`<Placemark><name>${xml(p.name)}</name><description>${xml(`±${p.est.toFixed(1)} m, ${p.n} fixes over ${p.duration}s, ${p.time}${p.notes?"\n"+p.notes:""}`)}</description><Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},${p.alt==null?0:p.alt.toFixed(2)}</coordinates></Point></Placemark>`).join("\n")}
+${points.map(p=>`<Placemark><name>${xml(p.name)}</name><description>${xml(descOf(p))}</description><Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},${p.alt==null?0:p.alt.toFixed(2)}</coordinates></Point></Placemark>`).join("\n")}
 </Document></kml>`, "application/vnd.google-earth.kml+xml");
+$("expGPX").onclick=()=>download(`survey-points-${stamp()}.gpx`,
+`<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Survey Point Logger" xmlns="http://www.topografix.com/GPX/1/1">
+${points.map(p=>`<wpt lat="${p.lat.toFixed(8)}" lon="${p.lon.toFixed(8)}">${p.alt==null?"":`<ele>${p.alt.toFixed(2)}</ele>`}<time>${xml(p.time)}</time><name>${xml(p.name)}</name><desc>${xml(descOf(p))}</desc></wpt>`).join("\n")}
+</gpx>`, "application/gpx+xml");
 $("expCSV").onclick=()=>{
   const q=v=>`"${String(v==null?"":v).replace(/"/g,'""')}"`;
-  const rows=points.map(p=>{const u=toUTM(p.lat,p.lon); return [p.name,p.lat.toFixed(8),p.lon.toFixed(8),p.alt==null?"":p.alt.toFixed(2),p.est.toFixed(2),p.n,p.duration,`${u.zone}${u.band}`,u.E.toFixed(2),u.N.toFixed(2),p.time,p.notes].map(q).join(",");});
-  download(`survey-points-${stamp()}.csv`, "name,lat,lon,alt_m,precision_m,fixes,duration_s,utm_zone,easting,northing,time,notes\n"+rows.join("\n"), "text/csv");
+  const rows=points.map(p=>{const u=toUTM(p.lat,p.lon); return [p.name,p.lat.toFixed(8),p.lon.toFixed(8),p.alt==null?"":p.alt.toFixed(2),p.est==null?"":p.est.toFixed(2),p.n,p.duration,`${u.zone}${u.band}`,u.E.toFixed(2),u.N.toFixed(2),p.time,p.notes,toMGRS(p.lat,p.lon,5),p.source||"averaged"].map(q).join(",");});
+  download(`survey-points-${stamp()}.csv`, "name,lat,lon,alt_m,precision_m,fixes,duration_s,utm_zone,easting,northing,time,notes,mgrs,source\n"+rows.join("\n"), "text/csv");
 };
 $("expGeo").onclick=()=>download(`survey-points-${stamp()}.geojson`, JSON.stringify({type:"FeatureCollection",features:points.map(p=>({type:"Feature",
   geometry:{type:"Point",coordinates:p.alt==null?[p.lon,p.lat]:[p.lon,p.lat,p.alt]},
-  properties:{name:p.name,notes:p.notes,precision_m:+p.est.toFixed(2),fixes:p.n,duration_s:p.duration,time:p.time}}))},null,2), "application/geo+json");
+  properties:{name:p.name,notes:p.notes,mgrs:toMGRS(p.lat,p.lon,5),precision_m:p.est==null?null:+p.est.toFixed(2),fixes:p.n,duration_s:p.duration,time:p.time,source:p.source||"averaged"}}))},null,2), "application/geo+json");
+
+/* ---------- contours from elevation tiles ---------- */
+/*CONTOUR-START*/
+/* Marching squares over a W x H grid of heights. Returns [{elev, line:[[x,y],...]}] in pixel units
+   (x,y = pixel centres). Saddles are resolved with the cell-centre average. */
+function marchContours(v, W, H, interval, maxLevels){
+  let lo=Infinity, hi=-Infinity;
+  for(let i=0;i<v.length;i++){ const h=v[i]; if(h<lo) lo=h; if(h>hi) hi=h; }
+  const nLev=Math.floor(hi/interval)-Math.floor(lo/interval);
+  if(nLev>(maxLevels||400)) throw new Error(`Too many contour levels (${nLev}). Choose a larger interval or zoom in.`);
+  const segs=new Map();
+  const push=(L,x1,y1,x2,y2)=>{ let a=segs.get(L); if(!a){ a=[]; segs.set(L,a); } a.push(x1,y1,x2,y2); };
+  for(let y=0;y<H-1;y++){
+    for(let x=0;x<W-1;x++){
+      const i=y*W+x, a=v[i], b=v[i+1], c=v[i+W+1], d=v[i+W];
+      const cmin=Math.min(a,b,c,d), cmax=Math.max(a,b,c,d);
+      if(cmax===cmin) continue;
+      for(let lv=Math.floor(cmin/interval)*interval; lv<=cmax; lv+=interval){
+        // Trace a hair above the level: elevation data is often a whole number exactly on the level,
+        // which would otherwise give zero-length pieces and broken lines.
+        const L=lv+interval*1e-4;
+        if(!(cmin<L && cmax>=L)) continue;
+        const A=a>=L, B=b>=L, C=c>=L, D=d>=L;
+        const P=[];  // crossing points in order T, R, B, L (null when no crossing)
+        const T=A!==B?[x+(L-a)/(b-a), y]:null;
+        const R=B!==C?[x+1, y+(L-b)/(c-b)]:null;
+        const Bo=D!==C?[x+(L-d)/(c-d), y+1]:null;
+        const Le=A!==D?[x, y+(L-a)/(d-a)]:null;
+        const pts=[T,R,Bo,Le].filter(Boolean);
+        if(pts.length===2) push(lv,pts[0][0],pts[0][1],pts[1][0],pts[1][1]);
+        else if(pts.length===4){
+          const mid=(a+b+c+d)/4>=L;
+          if(B!==mid){ push(lv,T[0],T[1],R[0],R[1]); push(lv,Bo[0],Bo[1],Le[0],Le[1]); }   // b and d cut off
+          else { push(lv,Le[0],Le[1],T[0],T[1]); push(lv,R[0],R[1],Bo[0],Bo[1]); }          // a and c cut off
+        }
+      }
+    }
+  }
+  const out=[];
+  segs.forEach((s,L)=>{ stitch(s).forEach(line=>out.push({elev:L, line})); });
+  return out;
+}
+/* Join segments that share end points into polylines. */
+function stitch(s){
+  const n=s.length/4, used=new Uint8Array(n), ends=new Map(), key=(x,y)=>x+","+y;
+  for(let i=0;i<n;i++) for(let e=0;e<2;e++){
+    const k=key(s[4*i+2*e],s[4*i+2*e+1]); const a=ends.get(k); if(a) a.push(i); else ends.set(k,[i]);
+  }
+  const lines=[];
+  for(let i=0;i<n;i++){
+    if(used[i]) continue; used[i]=1;
+    const fwd=[[s[4*i],s[4*i+1]],[s[4*i+2],s[4*i+3]]], back=[];
+    for(let dir=0;dir<2;dir++){
+      const arr=dir===0?fwd:back;
+      for(;;){
+        const p=dir===0?arr[arr.length-1]:(arr.length?arr[arr.length-1]:fwd[0]);
+        const cand=ends.get(key(p[0],p[1])); let nx=-1;
+        if(cand) for(const c of cand) if(!used[c]){ nx=c; break; }
+        if(nx<0) break; used[nx]=1;
+        const q1x=s[4*nx], q1y=s[4*nx+1];
+        arr.push(q1x===p[0]&&q1y===p[1]?[s[4*nx+2],s[4*nx+3]]:[q1x,q1y]);
+      }
+    }
+    lines.push(back.reverse().concat(fwd));
+  }
+  return lines;
+}
+/* Douglas-Peucker simplification (tolerance in the same units as the points). */
+function simplify(pts, tol){
+  if(pts.length<3) return pts;
+  const keep=new Uint8Array(pts.length); keep[0]=keep[pts.length-1]=1;
+  const stack=[[0,pts.length-1]], t2=tol*tol;
+  while(stack.length){
+    const [i0,i1]=stack.pop(); const [ax,ay]=pts[i0], [bx,by]=pts[i1];
+    const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy; let md=-1, mi=-1;
+    for(let i=i0+1;i<i1;i++){
+      const [px,py]=pts[i]; let t=L2?((px-ax)*dx+(py-ay)*dy)/L2:0; t=Math.max(0,Math.min(1,t));
+      const ex=ax+t*dx-px, ey=ay+t*dy-py, d=ex*ex+ey*ey; if(d>md){ md=d; mi=i; }
+    }
+    if(md>t2){ keep[mi]=1; stack.push([i0,mi],[mi,i1]); }
+  }
+  return pts.filter((_,i)=>keep[i]);
+}
+const lon2tx=(lon,z)=>(lon+180)/360*Math.pow(2,z);
+const lat2ty=(lat,z)=>{ const r=lat*D2R; return (1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*Math.pow(2,z); };
+const tx2lon=(x,z)=>x/Math.pow(2,z)*360-180;
+const ty2lat=(y,z)=>R2D*Math.atan(Math.sinh(Math.PI-2*Math.PI*y/Math.pow(2,z)));
+/* Terrarium PNG pixel -> metres */
+const terrarium=(r,g,b)=>r*256+g+b/256-32768;
+/*CONTOUR-END*/
+const DEM_URL=(z,x,y)=>`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+function loadImg(url){
+  return new Promise((res,rej)=>{ const im=new Image(); im.crossOrigin="anonymous"; im.onload=()=>res(im); im.onerror=()=>rej(new Error("Elevation data could not be downloaded (offline?)")); im.src=url; });
+}
+async function loadDEM(s, w, n, e, maxTiles){
+  let z=13, x0, x1, y0, y1;
+  for(;;){
+    x0=Math.floor(lon2tx(w,z)); x1=Math.floor(lon2tx(e,z)); y0=Math.floor(lat2ty(n,z)); y1=Math.floor(lat2ty(s,z));
+    if((x1-x0+1)*(y1-y0+1)<=maxTiles || z<=8) break; z--;
+  }
+  const nx=x1-x0+1, ny=y1-y0+1, W=nx*256, H=ny*256, cv=document.createElement("canvas");
+  cv.width=W; cv.height=H; const ctx=cv.getContext("2d",{willReadFrequently:true});
+  const jobs=[];
+  for(let ty=y0;ty<=y1;ty++) for(let tx=x0;tx<=x1;tx++)
+    jobs.push(loadImg(DEM_URL(z,tx,ty)).then(im=>ctx.drawImage(im,(tx-x0)*256,(ty-y0)*256)));
+  await Promise.all(jobs);
+  const d=ctx.getImageData(0,0,W,H).data, v=new Float32Array(W*H);
+  for(let i=0;i<v.length;i++) v[i]=terrarium(d[4*i],d[4*i+1],d[4*i+2]);
+  return {v, W, H, z, x0, y0};
+}
+const demTiles=new Map();
+async function elevationAt(lat, lon){
+  const z=12, fx=lon2tx(lon,z), fy=lat2ty(lat,z), tx=Math.floor(fx), ty=Math.floor(fy), k=`${tx}/${ty}`;
+  let d=demTiles.get(k);
+  if(!d){
+    const im=await loadImg(DEM_URL(z,tx,ty)), cv=document.createElement("canvas"); cv.width=cv.height=256;
+    const c=cv.getContext("2d",{willReadFrequently:true}); c.drawImage(im,0,0); d=c.getImageData(0,0,256,256).data; demTiles.set(k,d);
+  }
+  const px=Math.min(255,Math.floor((fx-tx)*256)), py=Math.min(255,Math.floor((fy-ty)*256)), i=4*(py*256+px);
+  return terrarium(d[i],d[i+1],d[i+2]);
+}
+
+/* ---------- map ---------- */
+let map=null, baseLayers={}, curBase=null, ptsLayer=null, liveDot=null, liveRing=null, navLine=null, navDot=null;
+let follow=false, contourLayer=null, contourData=null;
+function initMap(){
+  if(!window.L){ $("map").innerHTML='<p class="note" style="padding:12px">The map could not load. Connect to the internet once, then reopen the app.</p>'; return; }
+  const v=settings.view;
+  map=L.map("map",{zoomControl:true, preferCanvas:true, tap:true});
+  const osmAttr='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  baseLayers={
+    topo:L.tileLayer("https://tile.opentopomap.org/{z}/{x}/{y}.png",{maxZoom:17, crossOrigin:true,
+      attribution:osmAttr+', SRTM | style © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'}),
+    osm:L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19, crossOrigin:true, attribution:osmAttr}),
+    sat:L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",{maxZoom:19, crossOrigin:true,
+      attribution:"Imagery © Esri, Maxar, Earthstar Geographics"})
+  };
+  setBase(settings.base||"topo");
+  L.control.scale({imperial:false}).addTo(map);
+  ptsLayer=L.layerGroup().addTo(map);
+  if(v && v.c) map.setView(v.c, v.z);
+  else if(points.length) map.fitBounds(L.latLngBounds(points.map(p=>[p.lat,p.lon])).pad(0.3), {maxZoom:15});
+  else map.setView([-20.0, 28.5], 6);
+  map.on("moveend", ()=>{ const c=map.getCenter(); settings.view={c:[+c.lat.toFixed(6), +c.lng.toFixed(6)], z:map.getZoom()}; saveSettings(); });
+  map.on("dragstart", ()=>{ if(follow){ follow=false; $("btnFollow").textContent="Centre on me"; } });
+  map.on("click", e=>mapPopup(e.latlng.lat, e.latlng.lng));
+  renderMapPoints(); updateMapLive();
+}
+function setBase(k){
+  if(!baseLayers[k]) k="topo";
+  if(curBase) map.removeLayer(curBase);
+  curBase=baseLayers[k].addTo(map); curBase.bringToBack();
+  settings.base=k; saveSettings(); $("mapLayer").value=k;
+}
+$("mapLayer").onchange=e=>{ if(map) setBase(e.target.value); };
+$("btnFollow").onclick=()=>{
+  if(!map) return;
+  if(!live){ startLive(); toast("Starting GPS…"); }
+  follow=true; $("btnFollow").textContent="Following";
+  if(live) map.setView([live.lat,live.lon], Math.max(map.getZoom(),16));
+};
+function el(tag, text, cls){ const e=document.createElement(tag); if(text!=null) e.textContent=text; if(cls) e.className=cls; return e; }
+function popBox(title, lat, lon, extra, actions){
+  const box=el("div");
+  box.appendChild(el("b", title)); box.appendChild(el("br"));
+  box.appendChild(el("code", toMGRS(lat,lon,digits()))); box.appendChild(el("br"));
+  box.appendChild(el("span", `${lat.toFixed(6)}, ${lon.toFixed(6)}`)); box.appendChild(el("br"));
+  const ex=el("span", extra||""); box.appendChild(ex);
+  const btns=el("div",null,"pop-btns");
+  actions.forEach(([t,fn])=>{ const b=el("button",t); b.type="button"; b.onclick=fn; btns.appendChild(b); });
+  box.appendChild(btns);
+  return {box, ex};
+}
+function mapPopup(lat, lon){
+  const {box, ex}=popBox("Selected spot", lat, lon, "Elevation: …", [
+    ["Go here", ()=>{ map.closePopup(); startNav({name:`Map spot ${toMGRS(lat,lon,4)}`, lat, lon}); }],
+    ["Save point", ()=>{ map.closePopup(); const def=`Map point ${points.length+1}`; const nm=prompt("Name for this point", def); if(nm===null) return;
+        addPoint({name:nm.trim()||def, notes:"Picked on map", lat, lon, alt:null, est:null, rms:null, n:0, duration:0, source:"map"}); }],
+    ["Share", ()=>sharePoint({name:"Map spot", lat, lon, est:null})]
+  ]);
+  L.popup().setLatLng([lat,lon]).setContent(box).openOn(map);
+  elevationAt(lat,lon).then(h=>{ ex.textContent=`Elevation ≈ ${Math.round(h)} m (SRTM)`; })
+    .catch(()=>{ ex.textContent="Elevation: offline"; });
+  if(live){ const r=distBearing(live,{lat,lon}); box.insertBefore(el("span",`${fmtDist(r.d)} at ${fmtDeg(r.brg)} from you`),ex); box.insertBefore(el("br"),ex); }
+}
+function renderMapPoints(){
+  if(!map) return;
+  ptsLayer.clearLayers();
+  const col=cssVar("--accent");
+  points.forEach(p=>{
+    const m=L.circleMarker([p.lat,p.lon],{radius:7, color:"#fff", weight:2, fillColor:col, fillOpacity:1});
+    m.bindTooltip(p.name,{direction:"top", offset:[0,-6]});
+    m.on("click", ev=>{
+      L.DomEvent.stopPropagation(ev);
+      const {box}=popBox(p.name, p.lat, p.lon, p.est==null?"Entered/picked point":`±${p.est.toFixed(1)} m · ${p.n} fixes`, [
+        ["Go", ()=>{ map.closePopup(); startNav(p); }], ["Share", ()=>sharePoint(p)]]);
+      L.popup().setLatLng([p.lat,p.lon]).setContent(box).openOn(map);
+    });
+    m.addTo(ptsLayer);
+  });
+}
+function updateMapLive(){
+  if(!map || !live) return;
+  const ll=[live.lat,live.lon];
+  if(!liveDot){
+    liveRing=L.circle(ll,{radius:live.acc, color:"#2563eb", weight:1, fillOpacity:.12, interactive:false}).addTo(map);
+    liveDot=L.circleMarker(ll,{radius:7, color:"#fff", weight:3, fillColor:"#2563eb", fillOpacity:1, interactive:false}).addTo(map);
+  } else { liveDot.setLatLng(ll); liveRing.setLatLng(ll); liveRing.setRadius(live.acc); }
+  if(follow) map.panTo(ll, {animate:true});
+  updateMapNav();
+}
+function updateMapNav(){
+  if(!map) return;
+  if(!nav){ if(navLine){ map.removeLayer(navLine); map.removeLayer(navDot); navLine=navDot=null; } return; }
+  const t=[nav.lat,nav.lon], pts=live?[[live.lat,live.lon],t]:[t,t];
+  if(!navLine){
+    navLine=L.polyline(pts,{color:cssVar("--accent"), weight:3, dashArray:"8 8", interactive:false}).addTo(map);
+    navDot=L.circleMarker(t,{radius:9, color:cssVar("--accent"), weight:3, fillOpacity:0, interactive:false}).addTo(map);
+  } else { navLine.setLatLngs(pts); navDot.setLatLng(t); }
+}
+
+/* Contours for the current view */
+$("cInt").value=String(settings.cint||5);
+$("cInt").onchange=e=>{ settings.cint=+e.target.value; saveSettings(); };
+$("btnContours").onclick=async()=>{
+  if(!map) return;
+  if(map.getZoom()<11){ toast("Zoom in closer first (a few km across) to make contours."); return; }
+  const b=map.getBounds(), s=b.getSouth(), w=b.getWest(), n=b.getNorth(), e=b.getEast(), iv=+$("cInt").value;
+  const btn=$("btnContours"); btn.disabled=true; btn.textContent="Working…";
+  try{
+    const dem=await loadDEM(s,w,n,e,16);
+    await new Promise(r=>setTimeout(r,20));
+    const raw=marchContours(dem.v, dem.W, dem.H, iv, 600);
+    const toLL=([px,py])=>[ty2lat(dem.y0+(py+0.5)/256, dem.z), tx2lon(dem.x0+(px+0.5)/256, dem.z)];
+    const inside=([la,lo])=>la>=s&&la<=n&&lo>=w&&lo<=e;
+    const lines=[];
+    raw.forEach(({elev,line})=>{
+      if(line.length<4) return;                          // drop single-cell specks
+      let cur=[];
+      simplify(line,0.35).forEach(p=>{ const ll=toLL(p); if(inside(ll)) cur.push(ll); else { if(cur.length>1) lines.push({elev,pts:cur}); cur=[]; } });
+      if(cur.length>1) lines.push({elev,pts:cur});
+    });
+    if(!lines.length){ toast("No contours here at that interval (the ground is too flat). Try a smaller interval."); return; }
+    contourData={interval:iv, lines, bounds:[s,w,n,e]};
+    drawContours();
+    const el=lines.map(l=>l.elev);
+    $("cInfo").textContent=`${lines.length} lines, ${Math.min(...el)}–${Math.max(...el)} m, every ${iv} m (thick = every ${iv*5} m)`;
+    $("cDl").hidden=false; $("btnHideC").disabled=false;
+  }catch(err){ toast(err.message||String(err)); }
+  finally{ btn.disabled=false; btn.textContent="Contours for this view"; }
+};
+function drawContours(){
+  if(contourLayer){ map.removeLayer(contourLayer); contourLayer=null; }
+  if(!contourData) return;
+  const iv=contourData.interval, r=L.svg({padding:0.2});
+  contourLayer=L.layerGroup(contourData.lines.map(l=>{
+    const idx=Math.round(l.elev/iv)%5===0;
+    return L.polyline(l.pts,{renderer:r, color:settings.night?"#ff4a3d":"#8a3b12", weight:idx?2.2:1, opacity:idx?0.95:0.7})
+      .bindTooltip(`${l.elev} m`,{sticky:true});
+  })).addTo(map);
+}
+$("btnHideC").onclick=()=>{ contourData=null; drawContours(); $("cDl").hidden=true; $("btnHideC").disabled=true; };
+function contourName(ext){ const c=contourData; return `contours_${c.interval}m_${c.bounds[0].toFixed(3)}_${c.bounds[1].toFixed(3)}.${ext}`; }
+function saveFile(name, text, type){
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+async function contourExport(name, text, type){
+  const cap=window.Capacitor;
+  if(cap && cap.isNativePlatform && cap.isNativePlatform()){
+    try{ const {Filesystem,Share}=cap.Plugins; const r=await Filesystem.writeFile({path:name,data:text,directory:"CACHE",encoding:"utf8"});
+      await Share.share({title:name,files:[r.uri],dialogTitle:"Save or send "+name}); }catch(e){ toast("Export failed"); }
+    return;
+  }
+  saveFile(name, text, type);
+}
+$("cGeo").onclick=()=>{ if(!contourData) return; const iv=contourData.interval;
+  contourExport(contourName("geojson"), JSON.stringify({type:"FeatureCollection", name:"contours",
+    features:contourData.lines.map(l=>({type:"Feature", properties:{elev_m:l.elev, index:Math.round(l.elev/iv)%5===0},
+      geometry:{type:"LineString", coordinates:l.pts.map(([la,lo])=>[+lo.toFixed(7), +la.toFixed(7), l.elev])}}))}), "application/geo+json"); };
+$("cKML").onclick=()=>{ if(!contourData) return; const iv=contourData.interval;
+  const pm=contourData.lines.map(l=>`<Placemark><name>${l.elev} m</name><styleUrl>#${Math.round(l.elev/iv)%5===0?"idx":"c"}</styleUrl><LineString><tessellate>1</tessellate><coordinates>${l.pts.map(([la,lo])=>`${lo.toFixed(7)},${la.toFixed(7)},${l.elev}`).join(" ")}</coordinates></LineString></Placemark>`).join("\n");
+  contourExport(contourName("kml"), `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Contours ${iv} m</name>
+<Style id="c"><LineStyle><color>ff123b8a</color><width>1</width></LineStyle></Style>
+<Style id="idx"><LineStyle><color>ff123b8a</color><width>2.5</width></LineStyle></Style>
+${pm}
+</Document></kml>`, "application/vnd.google-earth.kml+xml"); };
+$("cDXF").onclick=()=>{ if(!contourData) return; const c=contourData, iv=c.interval;
+  const [s,w,n,e]=c.bounds, zone=utmZoneOf((s+n)/2,(w+e)/2), south=(s+n)/2<0;
+  const out=["0","SECTION","2","ENTITIES"];
+  c.lines.forEach(l=>{
+    const layer=Math.round(l.elev/iv)%5===0?"CONTOUR_INDEX":"CONTOUR";
+    out.push("0","POLYLINE","8",layer,"66","1","70","8","10","0","20","0","30",String(l.elev));
+    l.pts.forEach(([la,lo])=>{ const u=toUTM(la,lo,zone); out.push("0","VERTEX","8",layer,"10",u.E.toFixed(3),"20",u.N.toFixed(3),"30",String(l.elev),"70","32"); });
+    out.push("0","SEQEND","8",layer);
+  });
+  out.push("0","ENDSEC","0","EOF");
+  const epsg=(south?32700:32600)+zone;
+  contourExport(contourName(`utm${zone}${south?"S":"N"}_EPSG${epsg}.dxf`), out.join("\r\n")+"\r\n", "application/dxf");
+  toast(`DXF in WGS 84 / UTM zone ${zone}${south?"S":"N"} (EPSG:${epsg}), heights as Z.`);
+};
+
+/* ---------- night mode ---------- */
+function applyTheme(){
+  if(settings.night) document.documentElement.setAttribute("data-theme","night"); else document.documentElement.removeAttribute("data-theme");
+  $("btnNight").setAttribute("aria-pressed", settings.night?"true":"false");
+  $("btnNight").textContent = settings.night?"Day mode":"Night mode";
+  const tc=document.querySelector('meta[name="theme-color"]'); if(tc) tc.setAttribute("content", settings.night?"#000000":"#14201a");
+  draw(); if(map){ renderMapPoints(); drawContours(); }
+}
+$("btnNight").onclick=()=>{ settings.night=!settings.night; saveSettings(); applyTheme(); };
 
 /* ---------- misc ---------- */
-let toastT; function toast(m){ const t=$("toast"); t.textContent=m; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,2600); }
+let toastT; function toast(m){ const t=$("toast"); t.textContent=m; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,2800); }
 document.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click",async()=>{
   const el=$(b.dataset.copy), txt=el.textContent; if(txt==="–") return;
   try{ await navigator.clipboard.writeText(txt); toast("Copied"); }
@@ -352,8 +1121,8 @@ document.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click",a
 $("btnStart").onclick=start; $("btnStop").onclick=stop; $("btnReset").onclick=reset;
 if(!window.isSecureContext || !("geolocation" in navigator)) $("secureBanner").hidden=false;
 { const mq=matchMedia("(prefers-color-scheme: dark)"); if(mq.addEventListener) mq.addEventListener("change",draw); else if(mq.addListener) mq.addListener(draw); }
-document.addEventListener("visibilitychange",async()=>{ if(watchId!=null && document.visibilityState==="visible" && !wakeLock){ try{ if(navigator.wakeLock) wakeLock=await navigator.wakeLock.request("screen"); }catch(_){} } });
-renderTable(); render();
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") syncWake(); });
+initMap(); applyTheme(); renderTable(); render(); renderLive();
 
 /* ---------- installable app ---------- */
 const isApp=!!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
