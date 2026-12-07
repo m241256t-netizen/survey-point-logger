@@ -2,7 +2,7 @@
 //  - App files: cache-first (page itself network-first so updates arrive).
 //  - Map tiles and elevation tiles: kept as you view them, so areas you have opened work offline.
 //    No bulk pre-downloading: the free tile servers do not allow it.
-const CACHE = "spl-v7";
+const CACHE = "spl-v8";
 const TILES = "spl-tiles-v1";
 const MAX_TILES = 3000;
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",
