@@ -42,7 +42,7 @@ main{max-width:720px;margin:0 auto;display:grid;gap:16px}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 h1{font-size:1.35rem;font-weight:800;margin:0;letter-spacing:-.01em}
 h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px;font-weight:600}
-section{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+section{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
 .pill{font:600 .8rem var(--ui);padding:4px 10px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
 .idle{color:var(--muted)}.live{color:var(--accent)}.good{color:var(--ok)}.fair{color:var(--warn)}.poor{color:var(--bad)}
 .banner{border-color:var(--bad);color:var(--bad)}
@@ -103,6 +103,10 @@ html[data-theme=night] .leaflet-tile-pane{filter:brightness(.55) sepia(1) hue-ro
 .leaflet-popup-content code{font:600 .95rem var(--mono)}
 .pop-btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .pop-btns button{padding:4px 10px;min-height:34px;font-size:.8rem}
+.aoi-box{margin-top:12px;padding:12px;border:1px dashed var(--line);border-radius:8px}
+#aoiReport td{white-space:normal;vertical-align:top}
+#aoiReport td:first-child{min-width:8.5rem}
+input[type=file]{padding:8px;font-size:.9rem}
 .credit{text-align:center;color:var(--muted);font-size:.8rem;margin:8px 0 0}
 </style>
 </head>
@@ -168,6 +172,22 @@ html[data-theme=night] .leaflet-tile-pane{filter:brightness(.55) sepia(1) hue-ro
       </div>
     </div>
     <div id="map"></div>
+    <div class="aoi-box">
+      <label>Study area boundary: zipped shapefile, or .shp + .dbf + .prj together (also GeoJSON or KML)
+        <input id="aoiFile" type="file" multiple accept=".zip,.shp,.shx,.dbf,.prj,.cpg,.geojson,.json,.kml">
+      </label>
+      <p id="aoiInfo" class="note" hidden></p>
+      <div id="aoiBtns" class="row" style="margin-top:10px" hidden>
+        <button id="btnAnalyse" class="primary">Analyse area</button>
+        <button id="btnAoiZoom" class="small">Zoom to area</button>
+        <button id="btnAoiClear" class="small">Remove</button>
+      </div>
+      <div id="aoiReport" hidden>
+        <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Basin report</th><th>Value</th><th>Unit / note</th></tr></thead><tbody id="repBody"></tbody></table></div>
+        <div class="row" style="margin-top:8px"><button id="repCSV" class="small">Report CSV</button></div>
+        <p class="note">Analyse area uses the contour interval and stream threshold set below. Streams are traced over a margin around the boundary so water entering from outside counts, then clipped to it.</p>
+      </div>
+    </div>
     <div class="row" style="margin-top:12px">
       <label>Contour interval
         <select id="cInt">
@@ -960,7 +980,7 @@ function initMap(){
   map.on("moveend", ()=>{ const c=map.getCenter(); settings.view={c:[+c.lat.toFixed(6), +c.lng.toFixed(6)], z:map.getZoom()}; saveSettings(); });
   map.on("dragstart", ()=>{ if(follow){ follow=false; $("btnFollow").textContent="Centre on me"; } });
   map.on("click", e=>mapPopup(e.latlng.lat, e.latlng.lng));
-  renderMapPoints(); updateMapLive();
+  renderMapPoints(); updateMapLive(); drawAOI(); showAOIInfo();
 }
 function setBase(k){
   if(!baseLayers[k]) k="topo";
@@ -1186,7 +1206,7 @@ function streamLinks(F, W, H, minCells){
     const c=order[i]; if(acc[c]<minCells||inCnt[c]===1) continue;
     const cells=[c]; let cur=c;
     for(;;){ const d=dir[cur]; if(d<0||acc[d]<minCells) break; cells.push(d); if(inCnt[d]!==1) break; cur=d; }
-    if(cells.length>1) links.push({order:so[c], cells, acc:acc[cells[cells.length-1]]});
+    if(cells.length>1) links.push({order:so[c], cells, acc:acc[cells[cells.length-1]], starts:inCnt[c]===0||cntMax[c]>=2});
   }
   return links;
 }
@@ -1333,6 +1353,7 @@ $("btnHideD").onclick=()=>{ drain=null; drawDrainage(); };
 /* Drainage export: everything currently shown */
 function drainItems(){
   const it=[];
+  if(aoi) aoi.rings.forEach(r=>it.push({kind:"boundary", layer:"STUDY_AREA", closed:true, pts:r, props:{name:aoi.name}, name:"Study area"}));
   if(drain.catch) it.push({kind:"catchment", layer:"CATCHMENT", closed:true, pts:drain.catch.pts,
     props:{area_ha:+drain.catch.area_ha.toFixed(2), outlet_mgrs:toMGRS(drain.catch.outlet[0],drain.catch.outlet[1],5), incomplete:drain.catch.incomplete}, name:"Catchment"});
   drain.streams.forEach(s=>it.push({kind:"stream", layer:`STREAM_ORDER_${s.order}`, pts:s.pts,
@@ -1375,13 +1396,281 @@ $("dDXF").onclick=()=>{ if(!drain) return;
   toast(`DXF in WGS 84 / UTM zone ${zone}${south?"S":"N"} (EPSG:${epsg}). Layers by stream order.`);
 };
 
+/* ---------- uploaded boundary (area of interest) ---------- */
+/*AOI-START*/
+/* ESRI shapefile geometry (.shp). Returns [{type:"polygon"|"line"|"point", parts:[[[x,y],...],...]}]. */
+function parseSHP(buf){
+  const dv=new DataView(buf);
+  if(buf.byteLength<100||dv.getInt32(0,false)!==9994) throw new Error("This is not a valid .shp file.");
+  const end=Math.min(buf.byteLength, dv.getInt32(24,false)*2), shapes=[], pt=o=>[dv.getFloat64(o,true), dv.getFloat64(o+8,true)];
+  let o=100;
+  while(o+12<=end){
+    const cl=dv.getInt32(o+4,false)*2, c=o+8, t=dv.getInt32(c,true);
+    if(t===1||t===11||t===21) shapes.push({type:"point", parts:[[pt(c+4)]]});
+    else if(t===8||t===18||t===28){ const n=dv.getInt32(c+36,true), p=[]; for(let i=0;i<n;i++) p.push(pt(c+40+16*i)); shapes.push({type:"point", parts:[p]}); }
+    else if(t%10===3||t%10===5){
+      const np=dv.getInt32(c+36,true), n=dv.getInt32(c+40,true), idx=[], p0=c+44+4*np, parts=[];
+      for(let k=0;k<np;k++) idx.push(dv.getInt32(c+44+4*k,true));
+      for(let k=0;k<np;k++){ const a=idx[k], b=k+1<np?idx[k+1]:n, ring=[]; for(let i=a;i<b;i++) ring.push(pt(p0+16*i)); if(ring.length) parts.push(ring); }
+      shapes.push({type:t%10===5?"polygon":"line", parts});
+    }
+    o=c+cl;
+  }
+  return shapes;
+}
+/* Arc 1950 (Zimbabwe, Botswana, Zambia) .prj files usually omit the datum shift; add the standard
+   Arc 1950 -> WGS 84 mean shift so the boundary does not land ~200 m off. */
+function fixPrj(wkt){
+  if(/TOWGS84/i.test(wkt)) return wkt;
+  return wkt.replace(/(DATUM\["[^"]*Arc[_ ]?1950[^"]*",\s*SPHEROID\[[^\]]*\])/i, "$1,TOWGS84[-143,-90,-294,0,0,0,0]");
+}
+function prjName(wkt){ const m=String(wkt).match(/^\s*(?:PROJCS|GEOGCS|PROJCRS|GEOGCRS)\["([^"]+)"/i); return m?m[1].replace(/_/g," "):"custom"; }
+/* Turns projected/geographic coordinates into [lat, lon] WGS 84. */
+function makeTransform(prj, shapes, proj){
+  if(prj){
+    const f=proj(fixPrj(prj), "WGS84");
+    return {fn:p=>{ const r=f.forward([p[0],p[1]]); return [r[1],r[0]]; }, crs:prjName(prj)+(/Arc[_ ]?1950/i.test(prj)&&!/TOWGS84/i.test(prj)?" (datum shift added)":"")};
+  }
+  const first=shapes.length&&shapes[0].parts[0]&&shapes[0].parts[0][0];
+  if(first&&Math.abs(first[0])<=180&&Math.abs(first[1])<=90) return {fn:p=>[p[1],p[0]], crs:"WGS 84 (assumed: no .prj file)"};
+  throw new Error("No .prj file, so the coordinate system is unknown. Add the .prj file (inside the zip, or select it together with the .shp).");
+}
+/* Point in polygon set (even-odd over all rings, so holes work). rings: [[[lat,lon],...]] */
+function inRings(lat, lon, rings){
+  let inside=false;
+  for(const r of rings){
+    for(let i=0,j=r.length-1;i<r.length;j=i++){
+      const yi=r[i][0], xi=r[i][1], yj=r[j][0], xj=r[j][1];
+      if(((yi>lat)!==(yj>lat)) && lon<(xj-xi)*(lat-yi)/(yj-yi)+xi) inside=!inside;
+    }
+  }
+  return inside;
+}
+/* Area in hectares (holes subtracted), on the UTM plane of the boundary's centre. */
+function ringsAreaHa(rings, zone){
+  let tot=0;
+  rings.forEach((r,k)=>{
+    let a=0; const P=r.map(([la,lo])=>{ const u=toUTM(la,lo,zone); return [u.E,u.N]; });
+    for(let i=0,j=P.length-1;i<P.length;j=i++) a+=(P[j][0]*P[i][1]-P[i][0]*P[j][1]);
+    const depth=rings.filter((q,m)=>m!==k&&inRings(r[0][0],r[0][1],[q])).length;
+    tot+=(depth%2?-1:1)*Math.abs(a)/2;
+  });
+  return tot/1e4;
+}
+/* Fill a mask on a grid: px(lat,lon)->[fx,fy] in pixel units (pixel i spans i..i+1). Even-odd scanline fill. */
+function rasterizeRings(rings, W, H, px){
+  const m=new Uint8Array(W*H), edges=[];
+  rings.forEach(r=>{ const P=r.map(([la,lo])=>px(la,lo)); for(let i=0,j=P.length-1;i<P.length;j=i++) if(P[i][1]!==P[j][1]) edges.push([P[j][0],P[j][1],P[i][0],P[i][1]]); });
+  for(let y=0;y<H;y++){
+    const yc=y+0.5, xs=[];
+    for(const [x1,y1,x2,y2] of edges) if((y1>yc)!==(y2>yc)) xs.push(x1+(yc-y1)*(x2-x1)/(y2-y1));
+    xs.sort((a,b)=>a-b);
+    for(let k=0;k+1<xs.length;k+=2){
+      const a=Math.max(0,Math.ceil(xs[k]-0.5)), b=Math.min(W-1,Math.ceil(xs[k+1]-0.5)-1);
+      for(let x=a;x<=b;x++) m[y*W+x]=1;
+    }
+  }
+  return m;
+}
+/* Split pixel-space polylines where they leave the mask. */
+function clipToMask(line, mask, W, H){
+  const out=[]; let cur=[];
+  for(const p of line){
+    const x=Math.floor(p[0]), y=Math.floor(p[1]);
+    if(x>=0&&y>=0&&x<W&&y<H&&mask[y*W+x]) cur.push(p); else { if(cur.length>1) out.push(cur); cur=[]; }
+  }
+  if(cur.length>1) out.push(cur);
+  return out;
+}
+function lineLengthM(pts){ let L=0; for(let i=1;i<pts.length;i++) L+=distBearing({lat:pts[i-1][0],lon:pts[i-1][1]},{lat:pts[i][0],lon:pts[i][1]}).d; return L; }
+/*AOI-END*/
+
+const SCRIPT_P={};
+function loadScript(src){
+  if(!SCRIPT_P[src]) SCRIPT_P[src]=new Promise((res,rej)=>{ const s=document.createElement("script"); s.src=src; s.onload=res; s.onerror=()=>{ delete SCRIPT_P[src]; rej(new Error("Could not load "+src+" (connect once to the internet).")); }; document.head.appendChild(s); });
+  return SCRIPT_P[src];
+}
+function readAs(file, how){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(r.error); if(how==="text") r.readAsText(file); else r.readAsArrayBuffer(file); }); }
+function geojsonShapes(gj){
+  const shapes=[], add=g=>{
+    if(!g) return; const t=g.type, c=g.coordinates, sw=r=>r.map(p=>[p[0],p[1]]);
+    if(t==="Polygon") shapes.push({type:"polygon", parts:c.map(sw)});
+    else if(t==="MultiPolygon") c.forEach(pg=>shapes.push({type:"polygon", parts:pg.map(sw)}));
+    else if(t==="LineString") shapes.push({type:"line", parts:[sw(c)]});
+    else if(t==="MultiLineString") shapes.push({type:"line", parts:c.map(sw)});
+    else if(t==="Point") shapes.push({type:"point", parts:[[[c[0],c[1]]]]});
+    else if(t==="MultiPoint") shapes.push({type:"point", parts:[sw(c)]});
+    else if(t==="GeometryCollection") g.geometries.forEach(add);
+  };
+  if(gj.type==="FeatureCollection") gj.features.forEach(f=>add(f.geometry)); else if(gj.type==="Feature") add(gj.geometry); else add(gj);
+  return shapes;
+}
+function kmlShapes(text){
+  const doc=new DOMParser().parseFromString(text,"application/xml"), shapes=[];
+  const co=el=>el.textContent.trim().split(/\s+/).map(t=>t.split(",").map(Number)).filter(p=>p.length>=2&&!isNaN(p[0])).map(p=>[p[0],p[1]]);
+  Array.prototype.forEach.call(doc.getElementsByTagName("Polygon"),pg=>shapes.push({type:"polygon", parts:Array.prototype.map.call(pg.getElementsByTagName("coordinates"),co)}));
+  Array.prototype.forEach.call(doc.getElementsByTagName("LineString"),ls=>shapes.push({type:"line", parts:Array.prototype.map.call(ls.getElementsByTagName("coordinates"),co)}));
+  Array.prototype.forEach.call(doc.getElementsByTagName("Point"),p=>shapes.push({type:"point", parts:Array.prototype.map.call(p.getElementsByTagName("coordinates"),co)}));
+  return shapes;
+}
+/* Reads the chosen files into {name, crs, shapes in [lat,lon]} */
+async function readBoundary(fileList){
+  const files={};
+  for(const f of Array.from(fileList)){
+    const ext=(f.name.match(/\.([^.]+)$/)||["",""])[1].toLowerCase();
+    if(ext==="zip"){
+      await loadScript("lib/fflate.js");
+      const z=fflate.unzipSync(new Uint8Array(await readAs(f)));
+      Object.keys(z).forEach(n=>{ if(/__MACOSX|\/\./.test(n)) return; const e=(n.match(/\.([^.]+)$/)||["",""])[1].toLowerCase(); (files[e]=files[e]||[]).push({name:n.split("/").pop(), data:z[n]}); });
+    } else (files[ext]=files[ext]||[]).push({name:f.name, file:f});
+  }
+  const bytes=async e=>e.data?e.data.buffer.slice(e.data.byteOffset,e.data.byteOffset+e.data.byteLength):await readAs(e.file);
+  const text=async e=>e.data?new TextDecoder().decode(e.data):await readAs(e.file,"text");
+  if(files.shp){
+    const shp=files.shp[0], base=shp.name.replace(/\.shp$/i,"").toLowerCase();
+    const prjE=(files.prj||[]).find(p=>p.name.replace(/\.prj$/i,"").toLowerCase()===base)||(files.prj||[])[0];
+    const shapes=parseSHP(await bytes(shp));
+    let tf;
+    if(prjE){ await loadScript("lib/proj4.js"); tf=makeTransform(await text(prjE), shapes, proj4); }
+    else tf=makeTransform(null, shapes);
+    return {name:shp.name, crs:tf.crs, shapes:shapes.map(s=>({type:s.type, parts:s.parts.map(r=>r.map(tf.fn))}))};
+  }
+  const gj=(files.geojson||files.json||[])[0];
+  if(gj) return {name:gj.name, crs:"WGS 84 (GeoJSON)", shapes:geojsonShapes(JSON.parse(await text(gj))).map(s=>({type:s.type, parts:s.parts.map(r=>r.map(p=>[p[1],p[0]]))}))};
+  const km=(files.kml||[])[0];
+  if(km) return {name:km.name, crs:"WGS 84 (KML)", shapes:kmlShapes(await text(km)).map(s=>({type:s.type, parts:s.parts.map(r=>r.map(p=>[p[1],p[0]]))}))};
+  if(files.dbf||files.shx||files.prj) throw new Error("The .shp file is missing. Select the .shp together with its .dbf and .prj, or upload the zipped shapefile.");
+  throw new Error("Unsupported file. Use a zipped shapefile, .shp + .dbf + .prj, GeoJSON or KML.");
+}
+
+let aoi=null, aoiLayer=null, report=null;
+function setAOI(b){
+  const rings=[], lines=[], pts=[];
+  b.shapes.forEach(s=>s.parts.forEach(p=>{ if(!p.length) return; if(s.type==="polygon") rings.push(p); else if(s.type==="line") lines.push(p); else p.forEach(q=>pts.push(q)); }));
+  const all=[].concat(...rings, ...lines, pts);
+  if(!all.length) throw new Error("The file has no shapes in it.");
+  const lats=all.map(p=>p[0]), lons=all.map(p=>p[1]);
+  const bbox={s:Math.min(...lats), w:Math.min(...lons), n:Math.max(...lats), e:Math.max(...lons)};
+  if(!(bbox.s>=-85&&bbox.n<=85&&bbox.w>=-180&&bbox.e<=180)) throw new Error("Coordinates are out of range: check the .prj file matches the data.");
+  const zone=utmZoneOf((bbox.s+bbox.n)/2,(bbox.w+bbox.e)/2);
+  aoi={name:b.name, crs:b.crs, rings, lines, pts, bbox, zone, areaHa:rings.length?ringsAreaHa(rings,zone):null};
+  try{ localStorage.setItem("spl.aoi.v1", JSON.stringify(aoi)); }catch(_){ }
+  drawAOI(); showAOIInfo();
+}
+function showAOIInfo(){
+  $("aoiBtns").hidden=!aoi; $("aoiInfo").hidden=!aoi;
+  if(!aoi){ $("aoiReport").hidden=true; return; }
+  const kind=aoi.rings.length?`${aoi.rings.length} polygon ring${aoi.rings.length>1?"s":""}`:aoi.lines.length?`${aoi.lines.length} line${aoi.lines.length>1?"s":""} (analysed over their extent)`:`${aoi.pts.length} point${aoi.pts.length>1?"s":""} (analysed over their extent)`;
+  const a=aoi.areaHa;
+  $("aoiInfo").textContent=`${aoi.name}: ${kind}`+(a!=null?`, ${a<100?a.toFixed(1)+" ha":(a/100).toFixed(2)+" km²"}`:"")+` · ${aoi.crs}`;
+}
+function drawAOI(){
+  if(!map) return;
+  if(aoiLayer){ map.removeLayer(aoiLayer); aoiLayer=null; }
+  if(!aoi) return;
+  const st={color:settings.night?"#ff4a3d":"#111", weight:2.5, dashArray:"7 5", fill:false, interactive:false};
+  const parts=aoi.rings.map(r=>L.polyline(r.concat([r[0]]),st)).concat(aoi.lines.map(l=>L.polyline(l,st)))
+    .concat(aoi.pts.map(p=>L.circleMarker(p,{radius:5,color:st.color,weight:2,fillOpacity:0,interactive:false})));
+  aoiLayer=L.layerGroup(parts).addTo(map);
+}
+function zoomAOI(){ if(map&&aoi) map.fitBounds([[aoi.bbox.s,aoi.bbox.w],[aoi.bbox.n,aoi.bbox.e]],{padding:[20,20]}); }
+$("aoiFile").onchange=async e=>{
+  const fl=e.target.files; if(!fl||!fl.length) return;
+  try{ const b=await readBoundary(fl); setAOI(b); zoomAOI(); $("aoiReport").hidden=true; toast("Boundary loaded. Press Analyse area."); }
+  catch(err){ toast(err.message||String(err)); }
+  e.target.value="";
+};
+$("btnAoiZoom").onclick=zoomAOI;
+$("btnAoiClear").onclick=()=>{ aoi=null; report=null; try{ localStorage.removeItem("spl.aoi.v1"); }catch(_){} drawAOI(); showAOIInfo(); };
+
+/* One-press analysis inside the boundary: contours, streams, catchment-ready flow grid, and a basin report. */
+$("btnAnalyse").onclick=async()=>{
+  if(!aoi||!map) return;
+  const btn=$("btnAnalyse"); busy(btn,true);
+  try{
+    const b=aoi.bbox, dy=(b.n-b.s)*0.25+0.003, dx=(b.e-b.w)*0.25+0.003;
+    const dem=await loadDEM(b.s-dy, b.w-dx, b.n+dy, b.e+dx, 25);
+    await new Promise(r=>setTimeout(r,30));
+    const W=dem.W, H=dem.H, toLL=demLL(dem);
+    const pxF=(la,lo)=>[(lon2tx(lo,dem.z)-dem.x0)*256, (lat2ty(la,dem.z)-dem.y0)*256];
+    let mask;
+    if(aoi.rings.length) mask=rasterizeRings(aoi.rings, W, H, pxF);
+    else { mask=new Uint8Array(W*H); const [x0,y0]=pxF(b.n,b.w), [x1,y1]=pxF(b.s,b.e);
+      for(let y=Math.max(0,Math.floor(y0));y<Math.min(H,Math.ceil(y1));y++) for(let x=Math.max(0,Math.floor(x0));x<Math.min(W,Math.ceil(x1));x++) mask[y*W+x]=1; }
+    const latc=(b.s+b.n)/2, cell=40075016.686*Math.cos(latc*D2R)/(256*Math.pow(2,dem.z)), cellA=cell*cell;
+    // Elevation and slope inside the boundary
+    let n=0, sum=0, zmin=Infinity, zmax=-Infinity, sl=0, sn=0;
+    for(let y=1;y<H-1;y++) for(let x=1;x<W-1;x++){
+      const i=y*W+x; if(!mask[i]) continue;
+      const z=dem.v[i]; n++; sum+=z; if(z<zmin) zmin=z; if(z>zmax) zmax=z;
+      const gx=(dem.v[i+1]-dem.v[i-1])/(2*cell), gy=(dem.v[i+W]-dem.v[i-W])/(2*cell); sl+=Math.hypot(gx,gy); sn++;
+    }
+    if(!n) throw new Error("The boundary is too small for the elevation grid here.");
+    // Contours, clipped
+    const iv=+$("cInt").value, raw=marchContours(dem.v, W, H, iv, 600), clines=[];
+    raw.forEach(({elev,line})=>{ if(line.length<4) return; clipToMask(line,mask,W,H).forEach(piece=>{ const s=simplify(piece,0.35); if(s.length>1) clines.push({elev, pts:s.map(toLL)}); }); });
+    contourData={interval:iv, lines:clines, bounds:[b.s,b.w,b.n,b.e]};
+    drawContours();
+    if(clines.length){ const el=clines.map(l=>l.elev); $("cInfo").textContent=`${clines.length} lines inside the boundary, ${Math.min(...el)}–${Math.max(...el)} m, every ${iv} m`; $("cDl").hidden=false; $("btnHideC").disabled=false; }
+    // Drainage on the whole padded grid (so inflow from outside counts), then clipped
+    const F=flowRouting(dem.v, W, H), thr=+$("dThr").value, links=streamLinks(F, W, H, thr*1e4/cellA);
+    const streams=[], byOrder={};
+    links.forEach(l=>{
+      const linePx=l.cells.map(c=>[c%W+0.5, Math.floor(c/W)+0.5]);
+      const pieces=clipToMask(linePx,mask,W,H);
+      const o=byOrder[l.order]=byOrder[l.order]||{n:0, km:0};
+      if(l.starts && mask[l.cells[0]]) o.n++;
+      pieces.forEach(pc=>{ const ll=simplify(pc,0.5).map(([x,y])=>toLL([x-0.5,y-0.5])); o.km+=lineLengthM(ll)/1000; streams.push({order:l.order, area_ha:l.acc*cellA/1e4, pts:ll}); });
+    });
+    drain={dem, F, cellA, cell, thr, streams, osm:(drain&&drain.osm)||[], catch:null};
+    drawDrainage();
+    // Basin report (Horton/Strahler morphometry)
+    const Akm2=(aoi.areaHa!=null?aoi.areaHa:n*cellA/1e4)/100, orders=Object.keys(byOrder).map(Number).sort((a,c)=>a-c);
+    const Ltot=orders.reduce((s,u)=>s+byOrder[u].km,0), Ntot=orders.reduce((s,u)=>s+byOrder[u].n,0);
+    const rbs=[]; for(let k=0;k+1<orders.length;k++){ const a=byOrder[orders[k]].n, c=byOrder[orders[k+1]].n; if(a&&c) rbs.push(a/c); }
+    const mean=sum/n, relief=zmax-zmin, Dd=Akm2?Ltot/Akm2:0;
+    report={name:aoi.name, rows:[
+      ["Area", Akm2.toFixed(3), "km²"],
+      ["Elevation grid", cell.toFixed(0), "m (SRTM via Terrarium, zoom "+dem.z+")"],
+      ["Minimum elevation", zmin.toFixed(0), "m"],
+      ["Maximum elevation", zmax.toFixed(0), "m"],
+      ["Mean elevation", mean.toFixed(1), "m"],
+      ["Relief (max − min)", relief.toFixed(0), "m"],
+      ["Hypsometric integral", relief?((mean-zmin)/relief).toFixed(3):"–", "(mean − min) / relief"],
+      ["Mean slope", (100*sl/sn).toFixed(2), `% (${(Math.atan(sl/sn)*R2D).toFixed(2)}°)`],
+      ["Contour interval", String(iv), `m, ${clines.length} lines`],
+      ["Stream threshold", String(thr), "ha draining to a cell"],
+      ["Highest stream order", orders.length?String(orders[orders.length-1]):"–", "Strahler"]
+    ].concat(orders.map(u=>[`Order ${u} streams`, `${byOrder[u].n}`, `number; length ${byOrder[u].km.toFixed(2)} km`])).concat([
+      ["Total stream length", Ltot.toFixed(2), "km"],
+      ["Drainage density", Dd.toFixed(3), "km/km²"],
+      ["Stream frequency", Akm2?(Ntot/Akm2).toFixed(3):"–", "streams/km²"],
+      ["Mean bifurcation ratio", rbs.length?(rbs.reduce((s,v)=>s+v,0)/rbs.length).toFixed(2):"–", "Nᵤ / Nᵤ₊₁"],
+      ["Ruggedness number", ((relief/1000)*Dd).toFixed(3), "relief (km) × drainage density"]
+    ])};
+    showReport(); zoomAOI();
+    toast("Analysis done. Tap streams or contours for details.");
+  }catch(err){ toast(err.message||String(err)); }
+  finally{ busy(btn,false,"Analyse area"); }
+};
+function showReport(){
+  const tb=$("repBody"); tb.textContent="";
+  if(!report){ $("aoiReport").hidden=true; return; }
+  report.rows.forEach(r=>{ const tr=document.createElement("tr"); r.forEach((v,j)=>{ const td=document.createElement("td"); td.textContent=v; if(j===1) td.className="num"; tr.appendChild(td); }); tb.appendChild(tr); });
+  $("aoiReport").hidden=false;
+}
+$("repCSV").onclick=()=>{ if(!report) return;
+  const q=v=>`"${String(v).replace(/"/g,'""')}"`;
+  contourExport(`basin_report_${report.name.replace(/\.[^.]+$/,"").replace(/[^\w-]+/g,"_")}.csv`, "metric,value,unit\n"+report.rows.map(r=>r.map(q).join(",")).join("\n")+"\n", "text/csv"); };
+try{ const a=JSON.parse(localStorage.getItem("spl.aoi.v1")||"null"); if(a&&a.bbox) aoi=a; }catch(_){}
+
 /* ---------- night mode ---------- */
 function applyTheme(){
   if(settings.night) document.documentElement.setAttribute("data-theme","night"); else document.documentElement.removeAttribute("data-theme");
   $("btnNight").setAttribute("aria-pressed", settings.night?"true":"false");
   $("btnNight").textContent = settings.night?"Day mode":"Night mode";
   const tc=document.querySelector('meta[name="theme-color"]'); if(tc) tc.setAttribute("content", settings.night?"#000000":"#14201a");
-  draw(); if(map){ renderMapPoints(); drawContours(); }
+  draw(); if(map){ renderMapPoints(); drawContours(); drawAOI(); }
 }
 $("btnNight").onclick=()=>{ settings.night=!settings.night; saveSettings(); applyTheme(); };
 
