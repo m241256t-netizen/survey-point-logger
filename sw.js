@@ -2,11 +2,11 @@
 //  - App files: cache-first (page itself network-first so updates arrive).
 //  - Map tiles and elevation tiles: kept as you view them, so areas you have opened work offline.
 //    No bulk pre-downloading: the free tile servers do not allow it.
-const CACHE = "spl-v5";
+const CACHE = "spl-v6";
 const TILES = "spl-tiles-v1";
 const MAX_TILES = 3000;
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",
-  "./icon-maskable-512.png", "./apple-touch-icon.png", "./lib/leaflet.js", "./lib/leaflet.css"];
+  "./icon-maskable-512.png", "./apple-touch-icon.png", "./lib/leaflet.js", "./lib/leaflet.css", "./lib/proj4.js", "./lib/fflate.js"];
 const TILE_HOSTS = ["tile.opentopomap.org", "tile.openstreetmap.org", "server.arcgisonline.com", "s3.amazonaws.com"];
 
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
