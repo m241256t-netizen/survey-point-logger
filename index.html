@@ -184,7 +184,23 @@ html[data-theme=night] .leaflet-tile-pane{filter:brightness(.55) sepia(1) hue-ro
       <button id="cGeo" class="small">GeoJSON</button>
       <button id="cDXF" class="small">DXF (UTM)</button>
     </div>
-    <p class="note">Tap the map for a spot's grid reference and elevation. Map areas you have opened stay available offline. Contours are built on the phone from global elevation data (SRTM, about 30 m grid, height error of a few metres): good for planning and site layout, not a replacement for a levelled survey.</p>
+    <div class="row" style="margin-top:14px">
+      <label>Stream starts at
+        <select id="dThr" aria-label="Smallest drainage area that counts as a stream">
+          <option value="5">5 ha</option><option value="25">25 ha</option><option value="100">1 km²</option><option value="500">5 km²</option>
+        </select>
+      </label>
+      <button id="btnStreams" class="primary">Streams from terrain</button>
+      <button id="btnOSMw">Mapped rivers</button>
+      <button id="btnHideD" disabled>Hide drainage</button>
+    </div>
+    <div id="dDl" class="row" style="margin-top:10px;align-items:center" hidden>
+      <span id="dInfo" class="note" style="margin:0;flex:1 1 200px"></span>
+      <button id="dKML" class="small">KML</button>
+      <button id="dGeo" class="small">GeoJSON</button>
+      <button id="dDXF" class="small">DXF (UTM)</button>
+    </div>
+    <p class="note">Tap the map for a spot's grid reference and elevation. Map areas you have opened stay available offline. Contours are built on the phone from global elevation data (SRTM, about 30 m grid, height error of a few metres): good for planning and site layout, not a replacement for a levelled survey. Drainage: <b>Streams from terrain</b> traces where water flows over the ground (lines get thicker with stream order); <b>Mapped rivers</b> loads rivers, streams and drains from OpenStreetMap; tap the map and press <b>Catchment</b> to outline the area draining to that spot.</p>
   </section>
 
   <section>
@@ -976,6 +992,7 @@ function mapPopup(lat, lon){
     ["Go here", ()=>{ map.closePopup(); startNav({name:`Map spot ${toMGRS(lat,lon,4)}`, lat, lon}); }],
     ["Save point", ()=>{ map.closePopup(); const def=`Map point ${points.length+1}`; const nm=prompt("Name for this point", def); if(nm===null) return;
         addPoint({name:nm.trim()||def, notes:"Picked on map", lat, lon, alt:null, est:null, rms:null, n:0, duration:0, source:"map"}); }],
+    ["Catchment", ()=>{ map.closePopup(); catchmentAt(lat, lon); }],
     ["Share", ()=>sharePoint({name:"Map spot", lat, lon, est:null})]
   ]);
   L.popup().setLatLng([lat,lon]).setContent(box).openOn(map);
@@ -1099,6 +1116,263 @@ $("cDXF").onclick=()=>{ if(!contourData) return; const c=contourData, iv=c.inter
   const epsg=(south?32700:32600)+zone;
   contourExport(contourName(`utm${zone}${south?"S":"N"}_EPSG${epsg}.dxf`), out.join("\r\n")+"\r\n", "application/dxf");
   toast(`DXF in WGS 84 / UTM zone ${zone}${south?"S":"N"} (EPSG:${epsg}), heights as Z.`);
+};
+
+/* ---------- drainage: flow routing on the elevation grid ---------- */
+/*DRAIN-START*/
+function MinHeap(cap){ this.k=new Float64Array(cap); this.v=new Int32Array(cap); this.n=0; }
+MinHeap.prototype.push=function(key,val){
+  const k=this.k, v=this.v; let i=this.n++;
+  while(i>0){ const p=(i-1)>>1; if(k[p]<=key) break; k[i]=k[p]; v[i]=v[p]; i=p; }
+  k[i]=key; v[i]=val;
+};
+MinHeap.prototype.pop=function(){
+  const k=this.k, v=this.v, top=v[0], n=--this.n;
+  if(n>0){
+    const key=k[n], val=v[n]; let i=0;
+    for(;;){ let c=2*i+1; if(c>=n) break; if(c+1<n&&k[c+1]<k[c]) c++; if(k[c]>=key) break; k[i]=k[c]; v[i]=v[c]; i=c; }
+    k[i]=key; v[i]=val;
+  }
+  return top;
+};
+const NBX=[1,1,0,-1,-1,-1,0,1], NBY=[0,1,1,1,0,-1,-1,-1];
+/* Priority-flood depression filling (with a tiny gradient so flats drain), D8 steepest-descent
+   flow directions and flow accumulation (cells draining through each cell, itself included).
+   Water leaves the grid at its edges. */
+function flowRouting(v, W, H){
+  const n=W*H, z=new Float64Array(n), seen=new Uint8Array(n), order=new Int32Array(n), heap=new MinHeap(n);
+  for(let i=0;i<n;i++) z[i]=v[i];
+  const seed=i=>{ if(!seen[i]){ seen[i]=1; heap.push(z[i],i); } };
+  for(let x=0;x<W;x++){ seed(x); seed((H-1)*W+x); }
+  for(let y=1;y<H-1;y++){ seed(y*W); seed(y*W+W-1); }
+  let k=0;
+  while(heap.n){
+    const c=heap.pop(); order[k++]=c;
+    const cx=c%W, cy=(c-cx)/W, zc=z[c];
+    for(let d=0;d<8;d++){
+      const x=cx+NBX[d], y=cy+NBY[d]; if(x<0||y<0||x>=W||y>=H) continue;
+      const j=y*W+x; if(seen[j]) continue; seen[j]=1;
+      if(z[j]<=zc) z[j]=zc+1e-5;
+      heap.push(z[j],j);
+    }
+  }
+  const dir=new Int32Array(n).fill(-1);
+  for(let c=0;c<n;c++){
+    const cx=c%W, cy=(c-cx)/W;
+    if(cx===0||cy===0||cx===W-1||cy===H-1) continue;      // edge cells are outlets
+    let best=-1, bs=0;
+    for(let d=0;d<8;d++){
+      const j=(cy+NBY[d])*W+cx+NBX[d], s=(z[c]-z[j])/((d&1)?Math.SQRT2:1);
+      if(s>bs){ bs=s; best=j; }
+    }
+    dir[c]=best;
+  }
+  const acc=new Float32Array(n).fill(1);
+  for(let i=n-1;i>=0;i--){ const c=order[i], d=dir[c]; if(d>=0) acc[d]+=acc[c]; }
+  return {dir, acc, order};
+}
+/* Stream network: cells draining at least minCells. Returns links between confluences with Strahler order. */
+function streamLinks(F, W, H, minCells){
+  const {dir,acc,order}=F, n=W*H;
+  const inCnt=new Uint8Array(n), maxIn=new Uint8Array(n), cntMax=new Uint8Array(n), so=new Uint8Array(n);
+  for(let i=n-1;i>=0;i--){
+    const c=order[i]; if(acc[c]<minCells) continue;
+    so[c]=maxIn[c]===0?1:(cntMax[c]>=2?maxIn[c]+1:maxIn[c]);
+    const d=dir[c];
+    if(d>=0&&acc[d]>=minCells){ inCnt[d]++; if(so[c]>maxIn[d]){ maxIn[d]=so[c]; cntMax[d]=1; } else if(so[c]===maxIn[d]) cntMax[d]++; }
+  }
+  const links=[];
+  for(let i=n-1;i>=0;i--){
+    const c=order[i]; if(acc[c]<minCells||inCnt[c]===1) continue;
+    const cells=[c]; let cur=c;
+    for(;;){ const d=dir[cur]; if(d<0||acc[d]<minCells) break; cells.push(d); if(inCnt[d]!==1) break; cur=d; }
+    if(cells.length>1) links.push({order:so[c], cells, acc:acc[cells[cells.length-1]]});
+  }
+  return links;
+}
+/* All cells that drain to `start`. */
+function upstreamOf(F, W, H, start){
+  const dir=F.dir, m=new Uint8Array(W*H), st=[start]; m[start]=1;
+  while(st.length){
+    const c=st.pop(), cx=c%W, cy=(c-cx)/W;
+    for(let d=0;d<8;d++){
+      const x=cx+NBX[d], y=cy+NBY[d]; if(x<0||y<0||x>=W||y>=H) continue;
+      const j=y*W+x; if(!m[j]&&dir[j]===c){ m[j]=1; st.push(j); }
+    }
+  }
+  return m;
+}
+/* Outline of a 0/1 mask as a ring of pixel coordinates (longest ring). */
+function maskOutline(m, W, H){
+  const W2=W+2, H2=H+2, g=new Float32Array(W2*H2).fill(-1);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(m[y*W+x]) g[(y+1)*W2+x+1]=1;
+  let best=null;
+  marchContours(g, W2, H2, 2).forEach(l=>{ if(l.elev===0&&(!best||l.line.length>best.length)) best=l.line; });
+  return best?best.map(([x,y])=>[x-1,y-1]):null;
+}
+/*DRAIN-END*/
+
+/* ---------- drainage on the map ---------- */
+let drain=null;          // {dem, F, cellA, bounds, streams, osm, catch}
+let drainLayer=null;
+const WATER_URLS=["https://overpass-api.de/api/interpreter","https://maps.mail.ru/osm/tools/overpass/api/interpreter","https://overpass.kumi.systems/api/interpreter"];
+$("dThr").value=String(settings.dthr||25);
+$("dThr").onchange=e=>{ settings.dthr=+e.target.value; saveSettings(); };
+function demLL(dem){ return ([px,py])=>[ty2lat(dem.y0+(py+0.5)/256, dem.z), tx2lon(dem.x0+(px+0.5)/256, dem.z)]; }
+function demPix(dem, lat, lon){ return [Math.floor((lon2tx(lon,dem.z)-dem.x0)*256), Math.floor((lat2ty(lat,dem.z)-dem.y0)*256)]; }
+async function buildDrainage(){
+  const b=map.getBounds().pad(0.5);
+  const dem=await loadDEM(b.getSouth(), b.getWest(), b.getNorth(), b.getEast(), 25);
+  await new Promise(r=>setTimeout(r,30));
+  const F=flowRouting(dem.v, dem.W, dem.H);
+  const latc=ty2lat(dem.y0+dem.H/512, dem.z), px=40075016.686*Math.cos(latc*D2R)/(256*Math.pow(2,dem.z));
+  drain={dem, F, cellA:px*px, cell:px, streams:[], osm:(drain&&drain.osm)||[], catch:null};
+  return drain;
+}
+function computeStreams(){
+  const d=drain, thr=+$("dThr").value, toLL=demLL(d.dem);
+  d.thr=thr;
+  d.streams=streamLinks(d.F, d.dem.W, d.dem.H, thr*1e4/d.cellA).map(l=>({
+    order:l.order, area_ha:l.acc*d.cellA/1e4,
+    pts:simplify(l.cells.map(c=>[c%d.dem.W, Math.floor(c/d.dem.W)]),0.5).map(toLL)}));
+}
+function busy(btn, on, label){ btn.disabled=on; btn.textContent=on?"Working…":label; }
+$("btnStreams").onclick=async()=>{
+  if(!map) return;
+  if(map.getZoom()<11){ toast("Zoom in closer first (a few km across) to trace streams."); return; }
+  const btn=$("btnStreams"); busy(btn,true);
+  try{
+    await buildDrainage(); computeStreams(); drawDrainage();
+    const maxO=drain.streams.reduce((m,s)=>Math.max(m,s.order),0);
+    toast(drain.streams.length?`${drain.streams.length} stream links, up to order ${maxO}.`:"No streams at this threshold here. Try a smaller one.");
+  }catch(err){ toast(err.message||String(err)); }
+  finally{ busy(btn,false,"Streams from terrain"); }
+};
+$("btnOSMw").onclick=async()=>{
+  if(!map) return;
+  if(map.getZoom()<10){ toast("Zoom in closer first to load mapped rivers."); return; }
+  const btn=$("btnOSMw"); busy(btn,true);
+  const b=map.getBounds(), bb=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].map(v=>v.toFixed(5)).join(",");
+  const q=`[out:json][timeout:25];way["waterway"~"^(river|stream|canal|drain|ditch)$"](${bb});out geom;`;
+  try{
+    let got=null;
+    for(const url of WATER_URLS){
+      try{
+        // Free volunteer servers: give each 35 s, then try the next one.
+        const ctl=typeof AbortController!=="undefined"?new AbortController():null, timer=setTimeout(()=>{ if(ctl) ctl.abort(); },35000);
+        const r=await fetch(url,{method:"POST", body:"data="+encodeURIComponent(q), headers:{"Content-Type":"application/x-www-form-urlencoded"}, signal:ctl?ctl.signal:undefined});
+        if(!r.ok){ clearTimeout(timer); continue; }
+        const j=await r.json(); clearTimeout(timer);
+        if(j && Array.isArray(j.elements)){ got=j.elements; break; }
+      }catch(_){}
+    }
+    if(!got) throw new Error("OpenStreetMap river servers are busy or unreachable right now. Try again in a few minutes (Streams from terrain still works).");
+    if(!drain) drain={dem:null, F:null, streams:[], osm:[], catch:null};
+    drain.osm=got.filter(e=>e.geometry&&e.geometry.length>1).map(e=>({type:e.tags.waterway, name:e.tags.name||"", pts:e.geometry.map(g=>[g.lat,g.lon])}));
+    drawDrainage();
+    toast(drain.osm.length?`${drain.osm.length} mapped waterways loaded.`:"No waterways are mapped here in OpenStreetMap.");
+  }catch(err){ toast(err.message||String(err)); }
+  finally{ busy(btn,false,"Mapped rivers"); }
+};
+async function catchmentAt(lat, lon){
+  if(!map) return;
+  toast("Tracing catchment…");
+  try{
+    let inside=false;
+    if(drain&&drain.F){ const [x,y]=demPix(drain.dem,lat,lon); inside=x>=0&&y>=0&&x<drain.dem.W&&y<drain.dem.H; }
+    if(!inside){ if(map.getZoom()<11) map.setView([lat,lon],12); await buildDrainage(); computeStreams(); }
+    const d=drain, W=d.dem.W, H=d.dem.H;
+    let [x,y]=demPix(d.dem,lat,lon), best=y*W+x;
+    // Snap to the strongest flow line within ~5 cells (about 100 m), so a tap beside a stream picks the stream.
+    for(let dy=-5;dy<=5;dy++) for(let dx=-5;dx<=5;dx++){
+      const xx=x+dx, yy=y+dy; if(xx<0||yy<0||xx>=W||yy>=H) continue;
+      const j=yy*W+xx; if(d.F.acc[j]>d.F.acc[best]) best=j;
+    }
+    const m=upstreamOf(d.F,W,H,best);
+    let cells=0, edge=false;
+    for(let i=0;i<m.length;i++) if(m[i]){ cells++; const cx=i%W, cy=(i-cx)/W; if(cx===0||cy===0||cx===W-1||cy===H-1) edge=true; }
+    const ring=maskOutline(m,W,H), toLL=demLL(d.dem), out=toLL([best%W, Math.floor(best/W)]);
+    if(!ring){ toast("Catchment is too small to outline here."); return; }
+    d.catch={pts:simplify(ring,0.6).map(toLL), area_ha:cells*d.cellA/1e4, outlet:out, incomplete:edge};
+    drawDrainage();
+    const a=d.catch.area_ha;
+    toast(`Catchment ${a<100?a.toFixed(1)+" ha":(a/100).toFixed(2)+" km²"}`+(edge?" (runs past the loaded area: zoom out and retry)":""));
+  }catch(err){ toast(err.message||String(err)); }
+}
+function drawDrainage(){
+  if(!map) return;
+  if(drainLayer){ map.removeLayer(drainLayer); drainLayer=null; }
+  if(!drain){ $("dDl").hidden=true; $("btnHideD").disabled=true; return; }
+  const r=L.svg({padding:0.2}), parts=[];
+  if(drain.catch){
+    const c=drain.catch;
+    parts.push(L.polygon(c.pts,{renderer:r, color:"#d7301f", weight:2.5, fillColor:"#d7301f", fillOpacity:0.08, dashArray:c.incomplete?"6 6":null})
+      .bindTooltip(`Catchment ${c.area_ha<100?c.area_ha.toFixed(1)+" ha":(c.area_ha/100).toFixed(2)+" km²"}`,{sticky:true}));
+    parts.push(L.circleMarker(c.outlet,{renderer:r, radius:6, color:"#d7301f", weight:3, fillColor:"#fff", fillOpacity:1}).bindTooltip("Outlet"));
+  }
+  drain.osm.forEach(w=>{
+    const big=w.type==="river"||w.type==="canal";
+    parts.push(L.polyline(w.pts,{renderer:r, color:"#0b4ea2", weight:big?4:2, opacity:0.9, dashArray:(w.type==="drain"||w.type==="ditch")?"4 4":null})
+      .bindTooltip(`${w.name||"Unnamed"} (${w.type}, OpenStreetMap)`,{sticky:true}));
+  });
+  drain.streams.forEach(s=>{
+    parts.push(L.polyline(s.pts,{renderer:r, color:"#1f9bde", weight:0.8+s.order*0.9, opacity:0.95})
+      .bindTooltip(`Stream order ${s.order} · drains ${s.area_ha<100?s.area_ha.toFixed(0)+" ha":(s.area_ha/100).toFixed(1)+" km²"}`,{sticky:true}));
+  });
+  drainLayer=L.layerGroup(parts).addTo(map);
+  const any=drain.streams.length||drain.osm.length||drain.catch;
+  $("dDl").hidden=!any; $("btnHideD").disabled=!any;
+  const bits=[];
+  if(drain.streams.length) bits.push(`${drain.streams.length} terrain streams (≥ ${drain.thr} ha, order ≤ ${drain.streams.reduce((m,s)=>Math.max(m,s.order),0)})`);
+  if(drain.osm.length) bits.push(`${drain.osm.length} mapped waterways`);
+  if(drain.catch) bits.push(`catchment ${drain.catch.area_ha<100?drain.catch.area_ha.toFixed(1)+" ha":(drain.catch.area_ha/100).toFixed(2)+" km²"}${drain.catch.incomplete?" (incomplete)":""}`);
+  $("dInfo").textContent=bits.join(" · ");
+}
+$("btnHideD").onclick=()=>{ drain=null; drawDrainage(); };
+
+/* Drainage export: everything currently shown */
+function drainItems(){
+  const it=[];
+  if(drain.catch) it.push({kind:"catchment", layer:"CATCHMENT", closed:true, pts:drain.catch.pts,
+    props:{area_ha:+drain.catch.area_ha.toFixed(2), outlet_mgrs:toMGRS(drain.catch.outlet[0],drain.catch.outlet[1],5), incomplete:drain.catch.incomplete}, name:"Catchment"});
+  drain.streams.forEach(s=>it.push({kind:"stream", layer:`STREAM_ORDER_${s.order}`, pts:s.pts,
+    props:{source:"derived from SRTM elevation", strahler_order:s.order, upstream_area_ha:+s.area_ha.toFixed(1)}, name:`Stream order ${s.order}`}));
+  drain.osm.forEach(w=>it.push({kind:"waterway", layer:`OSM_${w.type.toUpperCase()}`, pts:w.pts,
+    props:{source:"OpenStreetMap (ODbL)", waterway:w.type, name:w.name}, name:w.name||w.type}));
+  return it;
+}
+const dname=ext=>{ const c=map.getCenter(); return `drainage_${c.lat.toFixed(3)}_${c.lng.toFixed(3)}.${ext}`; };
+$("dGeo").onclick=()=>{ if(!drain) return;
+  contourExport(dname("geojson"), JSON.stringify({type:"FeatureCollection", name:"drainage", features:drainItems().map(i=>({type:"Feature",
+    properties:Object.assign({kind:i.kind}, i.props),
+    geometry:i.closed?{type:"Polygon", coordinates:[i.pts.map(([la,lo])=>[+lo.toFixed(7),+la.toFixed(7)])]}
+                     :{type:"LineString", coordinates:i.pts.map(([la,lo])=>[+lo.toFixed(7),+la.toFixed(7)])}}))}), "application/geo+json"); };
+$("dKML").onclick=()=>{ if(!drain) return;
+  const co=pts=>pts.map(([la,lo])=>`${lo.toFixed(7)},${la.toFixed(7)},0`).join(" ");
+  const pm=drainItems().map(i=>{
+    const desc=xml(Object.keys(i.props).map(k=>`${k}: ${i.props[k]}`).join("\n"));
+    if(i.closed) return `<Placemark><name>${xml(i.name)}</name><description>${desc}</description><styleUrl>#catch</styleUrl><Polygon><outerBoundaryIs><LinearRing><coordinates>${co(i.pts)}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`;
+    const st=i.kind==="stream"?`s${Math.min(6,i.props.strahler_order)}`:"osm";
+    return `<Placemark><name>${xml(i.name)}</name><description>${desc}</description><styleUrl>#${st}</styleUrl><LineString><tessellate>1</tessellate><coordinates>${co(i.pts)}</coordinates></LineString></Placemark>`;
+  }).join("\n");
+  const styles=[1,2,3,4,5,6].map(o=>`<Style id="s${o}"><LineStyle><color>ffde9b1f</color><width>${(0.8+o*0.9).toFixed(1)}</width></LineStyle></Style>`).join("");
+  contourExport(dname("kml"), `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Drainage</name>${styles}
+<Style id="osm"><LineStyle><color>ffa24e0b</color><width>3</width></LineStyle></Style>
+<Style id="catch"><LineStyle><color>ff1f30d7</color><width>2.5</width></LineStyle><PolyStyle><color>201f30d7</color></PolyStyle></Style>
+${pm}
+</Document></kml>`, "application/vnd.google-earth.kml+xml"); };
+$("dDXF").onclick=()=>{ if(!drain) return;
+  const c=map.getCenter(), zone=utmZoneOf(c.lat,c.lng), south=c.lat<0, out=["0","SECTION","2","ENTITIES"];
+  drainItems().forEach(i=>{
+    out.push("0","POLYLINE","8",i.layer,"66","1","70",i.closed?"1":"0","10","0","20","0","30","0");
+    i.pts.forEach(([la,lo])=>{ const u=toUTM(la,lo,zone); out.push("0","VERTEX","8",i.layer,"10",u.E.toFixed(3),"20",u.N.toFixed(3),"30","0"); });
+    out.push("0","SEQEND","8",i.layer);
+  });
+  out.push("0","ENDSEC","0","EOF");
+  const epsg=(south?32700:32600)+zone;
+  contourExport(dname(`utm${zone}${south?"S":"N"}_EPSG${epsg}.dxf`), out.join("\r\n")+"\r\n", "application/dxf");
+  toast(`DXF in WGS 84 / UTM zone ${zone}${south?"S":"N"} (EPSG:${epsg}). Layers by stream order.`);
 };
 
 /* ---------- night mode ---------- */
